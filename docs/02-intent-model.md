@@ -1,56 +1,53 @@
 # 2. Intent model
 
-Nov 20, 2026 · Draft
+Dec 1, 2026 · Draft
 
 NetBox is the single source of truth. Every value that ends up on a device comes from one of two places:
 
-- **a NetBox object** (mostly core models: devices, interfaces, VLANs, prefixes, IPs, ASNs, plus a few custom fields and two plugin models); or
+- **a NetBox object** (all core models in v1: devices, interfaces, VLANs, VLAN groups, prefixes, IPs and FHRP groups, plus a few custom fields); or
 - **a named rule** in this doc: a fixed shape or constant in code, such as a chain name or the LACP mode.
 
-There is no third place. If a value isn't in the mapping or the rules below, it doesn't belong on a device. Hand-configured parts of v1 (leafs, corosync link1, bootstraps) still follow the same rules, so the read-only drivers can diff them.
+There is no third place. If a value isn't in the mapping or the rules below, it doesn't belong on a device. The hand bootstrap follows the same rules, so the first diff adopts it.
 
 The intent builder reads NetBox via GraphQL into the vendor-neutral model in `app/intent/models.py`. `app/services/netbox.py` reads a snapshot, one list per kind of object, page by page. `app/intent/builder.py` turns it into the model without any other input. The lists are separate requests, so an edit made while they're read can land between them; a plan's stale check catches that.
 
-- **The fabric is what's tagged `sharpwire-managed`** ([sharpstack integration](09-sharpstack-integration.md#ownership)): devices, VLANs, prefixes and ASNs. Of devices, VLANs and prefixes, only the active ones count. A VLAN is matched by its NetBox object, not its VID, so an interface on another site's VLAN 102 is reported, not mistaken for the underlay.
-- **Addresses:** only active IP addresses count, and an interface has at most one per family. A second active address is reported, never silently picked.
+- **The fabric is what's tagged `sharpwire-managed`** ([sharpstack integration](09-sharpstack-integration.md#ownership)): devices, VLANs, VLAN groups, prefixes and FHRP groups. Of devices, VLANs and prefixes, only the active ones count. A VLAN is matched by its NetBox object, not its VID, so an interface on another site's VLAN 200 is reported, not mistaken for the public one.
+- **Addresses:** only active IP addresses count, and an interface has at most one per family. A second active address is reported, never silently picked. Virtual addresses belong to FHRP groups, not interfaces.
 - **Bond peers** follow the members' cable paths (`connected_endpoints`), through patch panels.
-- **Every active fabric device is in the model,** managed or not, so the routers peer with hand-run devices too. The `sharpwire_managed` custom field is read into the model as `managed`: what sharpwire may change.
+- **Every active fabric device is in the model,** managed or not, so validation sees the whole pair. The `sharpwire_managed` custom field is read into the model as `managed`: what sharpwire may change. Nodes are in it only as the far end of leaf bonds.
 - **Problems:** when NetBox is missing something or holds it in the wrong shape, the builder reports every problem at once, each saying what to fix in NetBox, then the model's cross-target validation adds its own, one sentence each.
 - **Order:** it sorts what it builds (by natural name, VLAN ID, and addresses IPv6 first), so the same NetBox data always renders the same config.
 - **Platform:** the driver is chosen by the device's NetBox platform (`routeros`, `proxmox`), and the builder rejects a device whose role and platform don't match.
 
-The NetBox token needs view permission on devices, interfaces, device roles, platforms, cables, VLANs, prefixes, IP addresses, ASNs, IPAM roles and tags. NetBox hides what a token can't view instead of failing, so a missing permission shows up as missing objects.
-
-Not read yet: the SDN zone and VNets, the nodes' cluster membership and `firewall_enabled`. They come with the drivers that use them (build plan step 3).
+The NetBox token needs view permission on devices, interfaces, device roles, platforms, cables, VLANs, VLAN groups, prefixes, IP addresses, FHRP groups and their assignments, IPAM roles and tags. NetBox hides what a token can't view instead of failing, so a missing permission shows up as missing objects.
 
 ## NetBox mapping
 
 | Intent | NetBox |
 | --- | --- |
-| Overlay ASN, handoff ASN | `ipam.ASN` tagged `overlay` / `public-handoff` |
 | Mgmt VLAN | `ipam.VLAN` with role `mgmt` |
-| Underlay VLANs and their prefixes | `ipam.VLAN` with role `underlay`, and the `ipam.Prefix` assigned to each |
-| Public handoff VLAN and its prefixes | `ipam.VLAN` with role `public-handoff`, and its IPv4 and IPv6 prefixes |
-| VTEP loopback range | `ipam.Prefix` with role `vtep` |
-| Public ranges | `ipam.Prefix` with role `public`, plus custom field `max_subnet_length` (subnets from the prefix length up to this are accepted) |
-| Device kind | Device role `core`, `leaf` or `pve-node`; nodes also belong to the NetBox virtualization cluster |
-| Device ASN | Device custom field `asn` (an object field pointing at an `ipam.ASN`). NetBox assigns ASNs to sites, not devices, so the custom field carries the link |
-| Router-id | Device custom field `router_id` |
+| Public VLAN range | The one `ipam.VLANGroup` tagged `sharpwire-managed`, with a single VID range |
+| Public VLANs | `ipam.VLAN` with role `public` in that group |
+| Core link VLAN (backup) | `ipam.VLAN` with role `core-link`: on both cores and the core bonds and peer-link, L2 only on the leafs. Its prefix and the cores' addresses on it |
+| Core link (direct) | The port of each core cabled to the other core, with its addresses |
+| Public subnets | The active `ipam.Prefix`es assigned to a public VLAN, at most one per family. No VRF |
+| Public ranges | `ipam.Prefix` with role `public`, which contain the subnets. Subnets don't have the role |
+| Device kind | Device role `core`, `leaf` or `pve-node` |
 | Physical port: name, MTU | `dcim.Interface` name and `mtu`, plus custom field `l2mtu` |
-| Bond (LAG) | `dcim.Interface` of type LAG; members are the interfaces whose `lag` is set to it; `mtu`; `mode=tagged` with `tagged_vlans` |
+| Bond (LAG) | `dcim.Interface` of type LAG; members are the interfaces whose `lag` is set to it; `mtu`; `mode=tagged` with the mgmt VLAN, and on core bonds and the peer-link the core link VLAN, in `tagged_vlans`, and no untagged VLAN. Every fabric bond also carries the whole public range (a [rule](#routeros)), so public VLANs aren't listed on it |
 | Bond peer | The device at the far end of the members' cables |
 | MLAG id | Interface custom field `mlag_id`, on MLAG bonds only |
 | Leaf bridge, mgmt interface | `dcim.Interface` of type bridge; a virtual interface with the bridge as parent and the mgmt VLAN as untagged VLAN |
-| VLAN interface (core `vlan101`, node `bond0.101`) | Virtual `dcim.Interface` with its VLAN as untagged VLAN, `mtu`, and the IP addresses assigned to it |
+| Core VLAN interface (`vlan10`, `vlan200`) | Virtual `dcim.Interface` with the core's bridge as parent, its VLAN as untagged VLAN, `mtu`, and the IP addresses assigned to it, if any. Mgmt has none: only the virtual address |
+| Core bridge | `dcim.Interface` of type bridge; the LAG's `bridge` is set to it |
+| Core loopback | The IPv6 /128 `ipam.IPAddress` with role `loopback` on the virtual interface `lo`, which is the device's primary IPv6 and the address sharpwire connects to |
 | Addresses | `ipam.IPAddress` assigned to the interface, with its mask |
-| Node loopback | The /128 `ipam.IPAddress` on the node's `dummy0` |
-| SDN zone | Plugin model **Zone**: kind `public` (one zone of that kind; its PVE zone ID is the kind), VRF (`ipam.VRF`, one zone per VRF), L3VNI, MTU |
-| VNet | Plugin model **VNet**: zone, VNI (also its tag and name `vnetNNN`, so at most 9999 to fit PVE's 8-character VNet ID), subnets (`ipam.Prefix` in the zone's VRF, each in at most one VNet, and protected from deletion or a VRF change while it is one; gateway as an anycast `ipam.IPAddress`), and `status` (`planned`/`active`, written by sharpwire through the REST API; the UI forms don't edit it, and changing an active VNet's VNI, zone or subnets puts it back to `planned`, so sharpstack stops using it until sharpwire re-applies it) |
-| Cluster firewall | Custom field `firewall_enabled` on the NetBox cluster (v1 checks only this) |
+| Gateway (mgmt and each public VLAN) | One `ipam.FHRPGroup` **per address family**, with protocol `vrrp3`: its group ID is the VRID and its one IP address the virtual address. The same convention as the existing groups in NetBox |
+| VRRP priority | `ipam.FHRPGroupAssignment` of the group to each core's VLAN interface: its priority |
 
 sharpstack also writes to NetBox ([sharpstack integration](09-sharpstack-integration.md#ownership)). Event rules fire only on objects sharpwire uses, and never on sharpwire's own writes.
 
-The two plugin models, the custom fields and the roles, platforms and tags above are all the plugin adds in v1. Everything else is NetBox core. The plugin creates the custom fields, roles, platforms and tags after every `migrate` (`netbox-plugin/sharpwire_netbox/provisioning.py`). It only adds what's missing, and logs anything it can't create as declared instead of overwriting an admin's change.
+The custom fields `l2mtu`, `mlag_id` and `sharpwire_managed`, and the roles, platforms and tags above, are all v1 needs from the plugin. Everything else is NetBox core. The plugin creates them after every `migrate` (`netbox-plugin/sharpwire_netbox/provisioning.py`). It only adds what's missing, and logs anything it can't create as declared instead of overwriting an admin's change. Its Zone and VNet models, and the custom fields `asn`, `router_id`, `max_subnet_length` and `firewall_enabled`, aren't read in v1 ([Proxmox targets](later-proxmox.md), [phase 2](later.md#phase-2-vpc)).
 
 ## Rules
 
@@ -60,40 +57,20 @@ Fixed shapes and constants in code. Each has one home in code, named after the r
 
 | Rule | Value |
 | --- | --- |
-| Bonds | `mode=802.3ad`, `lacp-rate=1sec`; core bonds also `transmit-hash-policy=layer-3-and-4` |
+| Bonds | `mode=802.3ad`, `lacp-rate=1sec`, `transmit-hash-policy=layer-3-and-4` |
 | IPv6 addresses | `advertise=no` |
-| BGP instance | name `core`, with the device's ASN and router-id |
-| Underlay, per node | chain `ul-in-<node>`: accept the node's loopback, reject. Connection `ul-<node>`: eBGP over IPv6 from the core's address on its underlay VLAN to the node's address on the same VLAN, `use-bfd=yes`, `nexthop-choice=propagate`, in `ul-in-<node>`, out `ul-out` |
-| `ul-out` | accept /128s inside the VTEP range, reject |
-| Public handoff | listening connections `pub4` and `pub6` with remote address set to the handoff prefixes and remote AS the handoff ASN, `use-bfd=yes`, `output.default-originate=always`, in `pub-in`, out `default-out` |
-| `pub-in` | accept each public range from its length up to `max_subnet_length`, reject |
-| `default-out` | accept `0.0.0.0/0` and `::/0`, reject |
-| Ownership marker | `comment=sharpwire` on every row sharpwire adds, other than filter rules and settings menus |
-| Filter rule comments | `sharpwire:<chain>:<rule name>`, which also marks the rule as sharpwire's |
-| BFD | 300 ms × 3 (FRR's defaults, used on the nodes); one `/routing/bfd/configuration` row covering the interfaces with BFD-enabled sessions |
-| Leaf bridge | `vlan-filtering=yes`; MLAG peer port is the LAG cabled to the other leaf; bridge VLANs from the LAGs' tagged VLANs; the bridge itself is tagged where the leaf has a VLAN interface |
-| Leaf edge bonds | `frame-types=admit-only-vlan-tagged` on MLAG bonds |
+| Core bridge | `vlan-filtering=yes`, tagged frames only; the bond is its only port; one bridge VLAN row for `1-4094`, tagged on the bridge and the bond |
+| VLAN interfaces | on the core bridge, for mgmt, the core link and each public VLAN |
+| VRRP | one interface per FHRP group and core: `vrrp<vid>-v4` or `vrrp<vid>-v6`, by the family of the group's virtual address, on the core's VLAN interface, `version=3`, `v3-protocol` of the family, VRID and priority from NetBox, `interval=1s`, `preemption-mode=no` |
+| Virtual addresses | on the VRRP interface; IPv6 with the mask NetBox has and `advertise=no`. IPv4 as a /32 until the spike says otherwise |
+| BGP connections | `local.address` is always rendered (once BGP comes from NetBox) |
+| Ownership marker | `comment="<text> [sharpwire]"` on every row sharpwire adds, or `comment=sharpwire` when NetBox has no text. The text is the interface's NetBox description (a bridge port's is its bond's, an address's its interface's), and for a bridge VLAN the VLAN's name. Physical ports aren't marked |
+| Port comments | `<device>-<interface>` at the far end of the port's cable in NetBox (through patch panels). A port without exactly one far end keeps the comment it has |
+| Leaf bridge | `vlan-filtering=yes`; `mlag-peer-port` (on the bridge: 7.25 has no MLAG menu) is the LAG cabled to the other leaf; one bridge VLAN row per VLAN in the LAGs' tagged VLANs, with the bridge itself tagged where the leaf has a VLAN interface |
+| Leaf public range | one bridge VLAN row, `vlan-ids=<first>-<last>` of the public VLAN group, tagged on the peer-link and every edge bond |
+| Leaf bridge ports | `frame-types=admit-only-vlan-tagged`, the peer-link included |
+| Leaf VRRP filter | drop IP protocol 112 from the ports to nodes; written down after the spike ([network doc Step 1](network/public-vlan-vrrp.md#step-1-leafs)) |
 | Leaf STP and ICCP | constants from MikroTik's MLAG documentation for the pinned RouterOS version, written down when the leafs are first configured |
-
-### Proxmox
-
-| Rule | Value |
-| --- | --- |
-| Node bond | `bond-mode 802.3ad`, `bond-xmit-hash-policy layer3+4`, `bond-lacp-rate fast`, `bond-miimon 100` |
-| Static interfaces | `accept_ra 0`; no gateway on underlay VLANs |
-| Mgmt VLAN | `egress-qos-map 0:6` (corosync priority) |
-| `dummy0` | `hwaddress 02:00:` followed by the router-id's four bytes, which is how PVE derives the router-id (network doc Step 2) |
-| sysctl | the four lines in network doc Step 2 |
-| `frr.conf.local` | network doc Steps 4a and 5c, filled from the node's ASN, loopback, underlay peers and the public ranges, following the merge rules in [Drivers](04-drivers.md#node-targets-host-files) |
-| `/etc/hosts` | every node's mgmt address and DNS name |
-| SDN controller | `evpnctl`, ASN = overlay ASN, peers = every managed node's loopback |
-| Zone `public` | `advertise-subnets 0`, `ipam pve`, no exit nodes, no SNAT |
-| Corosync | link0 on the mgmt address, link1 on the loopback; `knet_link_priority` 20 on link0 and 10 on link1 |
-| `datacenter.cfg` | `migration: secure,network=<mgmt prefix>` |
-
-## Allocation
-
-In v1 an admin creates VNets and subnets in NetBox by hand. Validation rejects collisions and anything outside the public ranges. Plugin allocation comes [later](later.md#plugin-allocation).
 
 ## Plan warnings
 
@@ -101,7 +78,6 @@ Some changes are legal but risky, so the plan shows them as **warnings** that th
 
 Warnings are raised for changes to:
 - the leaf MLAG config, or the peer-link's VLANs;
-- a core's BGP instance (ASN, router-id), or anything on a core's or leaf's mgmt path that isn't a [hard guard](03-pipeline-and-validation.md#hard-guards) (MTUs, LACP rate);
-- a node's `bond0`/`bond0.10` attributes outside the hard guard (MTU, bond options, `egress-qos-map`);
-- a node's `dummy0`, ASN or router-id;
-- any corosync setting.
+- adopting a row whose hand-written comment isn't in NetBox, because it's replaced;
+- a VRRP priority, interval or preemption setting, which can move a gateway;
+- anything on a core's or leaf's mgmt path that isn't a [hard guard](03-pipeline-and-validation.md#hard-guards) (MTUs, LACP rate).

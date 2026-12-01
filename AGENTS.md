@@ -4,9 +4,11 @@ Guidance for anyone, human or agent, working in this repository.
 
 ## What this is
 
-sharpwire keeps the network matching the intent in NetBox: MikroTik cores and leafs, Proxmox VE (SDN, node files, cluster files) and, in phase 2, the VyOS gateways. It renders full declarative config, diffs it against live state, and applies human-approved plans with a rollback armed on the target.
+sharpwire gets config from NetBox to the network. Phase 1 is the MikroTik cores and leafs: public VLANs with VRRP gateways on the two cores. Proxmox VE (SDN, node files, cluster files) comes after that ([`docs/later-proxmox.md`](docs/later-proxmox.md)), and VPC with EVPN and the VyOS gateways is postponed to phase 2. It renders full declarative config, diffs it against live state, and applies human-approved plans with a rollback armed on the target.
 
-**The design is in [`docs/`](docs/README.md). Read it before changing behaviour.** Start with the README's "v1 in one table" and "Decisions". Anything in [`docs/later.md`](docs/later.md) is designed but must not be built yet. If code and the docs disagree, fix whichever is wrong in the same change. The network design ([`docs/network/`](docs/network/proxmox-evpn-ipv6-underlay.md)) wins over everything else.
+**The code still renders the EVPN design.** The rework for VLANs and VRRP is steps 2 and 3 of the [build plan](docs/08-testing-build-plan-risks.md#build-plan).
+
+**The design is in [`docs/`](docs/README.md). Read it before changing behaviour.** Start with the README's "v1 in one table" and "Decisions". Anything in [`docs/later.md`](docs/later.md) or [`docs/later-proxmox.md`](docs/later-proxmox.md) is designed but must not be built yet. If code and the docs disagree, fix whichever is wrong in the same change. The network design ([`docs/network/`](docs/network/public-vlan-vrrp.md)) wins over everything else.
 
 sharpwire is a sibling of sharpstack (`../sharpstack`) and follows its conventions unless this file says otherwise. When in doubt, read sharpstack's `AGENTS.md` for the rule and copy it.
 

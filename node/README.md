@@ -10,7 +10,7 @@ The bootstrap package for Proxmox nodes. It installs:
 | The boot-time restore | `/etc/systemd/system/sharpwire-restore.service`, enabled |
 | Rollback snapshots and the armed marker | `/var/lib/sharpwire/` (root, 0700) |
 
-The design is in [Drivers](../docs/04-drivers.md#node-targets-host-files) and [Apply and rollout](../docs/05-apply-and-rollout.md#proxmox-nodes).
+The design is in [Drivers](../docs/later-proxmox.md#node-targets-host-files) and [Apply and rollout](../docs/later-proxmox.md#apply-nodes).
 
 ## Install or upgrade
 
@@ -47,7 +47,7 @@ A restore puts back every file it can. Until it's done, the run stays armed, the
 Writing and applying the files comes in build plan step 6, as a helper upgrade.
 
 Everything here is tested without a node (`tests/node/`), on the controller's Python and on 3.13. Checked so far:
-- on a PVE 9 node: the `ifquery -a --format json` and `ifquery -a --check --format json` output `read` returns ([Drivers](../docs/04-drivers.md#node-targets-host-files));
+- on a PVE 9 node: the `ifquery -a --format json` and `ifquery -a --check --format json` output `read` returns ([Drivers](../docs/later-proxmox.md#node-targets-host-files));
 - in a Debian 13 container (systemd 257): `systemd-run` takes the transient restore's `Restart=on-failure`, `RestartSec` and `StartLimitIntervalSec=0`; `install.sh` installs, upgrades and re-keys; `systemd-analyze verify` is clean.
 
 Before the first production install, check on the nested PVE lab:

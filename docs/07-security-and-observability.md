@@ -1,6 +1,6 @@
 # 7. Security and observability
 
-Nov 20, 2026 · Draft
+Dec 1, 2026 · Draft
 
 ## Users
 
@@ -15,10 +15,8 @@ Target credentials are injected at deploy time as secret files (systemd credenti
 | Target | Account | Rights |
 | --- | --- | --- |
 | RouterOS | Local user in a dedicated group | `read`, `write`, `api`, `rest-api`. Verified on RouterOS 7.25.1 to cover all config, the armed rollback and the export. No `policy`, `ssh`, `winbox`, `ftp` or `reboot` |
-| PVE API | Token for `sharpwire@pve` | `SDN.Allocate` and `SDN.Audit` on `/sdn`, `Sys.Audit` on `/` (firewall options, per-node tasks, dry-run). No VM, storage or user rights |
-| Proxmox node | `sharpwire` user with an SSH key | Sudo restricted to the `sharpwire-node` helper. This is still **root-equivalent**, because the helper writes `/etc/network/interfaces`, whose `post-up` lines run as root. Protect the key accordingly |
 
-Targets accept API and SSH connections only from the controller's address on the mgmt network.
+Targets accept API connections only from the controller's address on the mgmt network.
 
 ## Alerts
 
@@ -31,10 +29,8 @@ v1 stores alerts in an `alerts` table and shows them in the UI. Until the UI arr
 | Event | Severity |
 | --- | --- |
 | Rollout failed, rollback fired, run interrupted | critical |
-| Corosync lost quorum, or a node restored at boot during a run | critical |
 | Reconcile overdue for a target | critical |
-| Cluster firewall disabled | critical |
-| A target differs from NetBox (including foreign pending SDN changes) | warning |
+| A target differs from NetBox | warning |
 | A target can't be read or planned, or NetBox can't be read | warning |
 | A cross-target check fails on live state | warning |
 

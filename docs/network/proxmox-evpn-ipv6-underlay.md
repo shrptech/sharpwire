@@ -2,6 +2,8 @@
 
 Oct 1, 2026 · @Ole Mathias
 
+> **Phase 2, not built in phase 1.** Decided Dec 1, 2026: VPC, VRFs and EVPN are postponed. Phase 1 runs the public network on plain VLANs with VRRP on the two cores: see [Public network](public-vlan-vrrp.md), which wins over this doc. The public zone's EVPN and handoff here (VLAN 300, Step 5c) is superseded. The underlay, EVPN controller, customer zones and VyOS are the starting point for phase 2, and will need revising against what phase 1 built (`vmbr0`, forwarding off, no FRR).
+
 ## Overview
 
 Each Proxmox node is a VTEP with IPv6-only management and underlay. VMs pick one of two dual-stack EVPN zones by which VNet they attach to:
