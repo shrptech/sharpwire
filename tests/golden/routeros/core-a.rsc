@@ -1,6 +1,6 @@
 /interface ethernet
-set [find name=sfp-sfpplus1] l2mtu=9500 mtu=9216
-set [find name=sfp-sfpplus2] l2mtu=9500 mtu=9216
+set [find name=sfp-sfpplus1] l2mtu=9500 mtu=9216 comment=leaf-a-sfp-sfpplus13
+set [find name=sfp-sfpplus2] l2mtu=9500 mtu=9216 comment=leaf-b-sfp-sfpplus13
 /interface bonding
 add name=bond-leafs slaves=sfp-sfpplus1,sfp-sfpplus2 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mtu=9216 comment=sharpwire
 /interface vlan

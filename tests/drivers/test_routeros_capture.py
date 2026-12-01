@@ -48,10 +48,11 @@ def test_the_capture_is_from_the_supported_version() -> None:
 def test_a_freshly_applied_core_differs_only_where_a_chr_cant_follow() -> None:
     draft = plan_core(NETWORK, CORE_A, live())
 
-    # Virtio NICs have no l2mtu (spikes/routeros/FINDINGS.md); real SFP+ ports do.
+    # Virtio NICs have no l2mtu (spikes/routeros/FINDINGS.md); real SFP+ ports do. The port comments are newer than
+    # the capture, and go from here when it's re-captured.
     assert draft.diff == (
-        "~ /interface/ethernet name=sfp-sfpplus1: l2mtu: (default) -> 9500\n"
-        "~ /interface/ethernet name=sfp-sfpplus2: l2mtu: (default) -> 9500\n"
+        "~ /interface/ethernet name=sfp-sfpplus1: l2mtu: (default) -> 9500, comment: (default) -> leaf-a-sfp-sfpplus13\n"
+        "~ /interface/ethernet name=sfp-sfpplus2: l2mtu: (default) -> 9500, comment: (default) -> leaf-b-sfp-sfpplus13\n"
     )
     # The lab's own mgmt address on ether1, which sharpwire didn't make.
     assert [(u.path, u.key) for u in draft.unmanaged] == [
@@ -172,8 +173,8 @@ def test_versions_on_the_supported_line(version: str) -> None:
 
 async def test_a_menu_the_device_lacks_is_an_error_with_routeros_detail() -> None:
     async with client(device(live())) as c:
-        with pytest.raises(RouterOSError, match="interface/bridge/mlag: no such command prefix"):
-            await c.read(["interface/bridge/mlag"])
+        with pytest.raises(RouterOSError, match="interface/bridge/vlan: no such command prefix"):
+            await c.read(["interface/bridge/vlan"])
 
 
 async def test_a_refused_login_says_so_without_the_password() -> None:

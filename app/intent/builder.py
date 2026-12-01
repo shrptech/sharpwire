@@ -145,6 +145,7 @@ class _Builder:
             vtep_prefix=vtep,
             underlay=tuple(underlay),
             handoff=handoff,
+            vlan_names=tuple(sorted((v["vid"], v["name"]) for v in self.snapshot["vlan_list"])),
         )
 
     def public_ranges(self, prefixes: list[Obj]) -> list[PublicRange]:
@@ -276,7 +277,15 @@ class _Device:
             if vid is None or addresses is None:
                 ok = False
                 continue
-            out.append(VlanInterface(name=i["name"], vlan_id=vid, mtu=i.get("mtu"), addresses=addresses))
+            out.append(
+                VlanInterface(
+                    name=i["name"],
+                    vlan_id=vid,
+                    mtu=i.get("mtu"),
+                    addresses=addresses,
+                    description=i.get("description") or "",
+                )
+            )
         if not ok:
             return None
         return sorted(out, key=lambda v: (v.vlan_id, natural_key(v.name)))
@@ -311,6 +320,7 @@ class _Device:
                 peer=next(iter(peers)) if len(peers) == 1 else None,
                 mlag_id=(i.get("custom_fields") or {}).get("mlag_id"),
                 tagged_vlans=tuple(sorted(v for v in vids if v is not None)),
+                description=i.get("description") or "",
             )
             out.append(_Lag(lag, peers))
         return out
@@ -320,7 +330,9 @@ class _Device:
         if i.get("mtu") is None or l2mtu is None:
             self.fail(f"set the MTU and the l2mtu custom field on {i['name']}.")
             return None
-        return Port(name=i["name"], mtu=i["mtu"], l2mtu=l2mtu)
+        ends = [e for e in i.get("connected_endpoints") or [] if e]
+        far_end = f"{ends[0]['device']['name']}-{ends[0]['name']}" if len(ends) == 1 else ""
+        return Port(name=i["name"], mtu=i["mtu"], l2mtu=l2mtu, far_end=far_end)
 
     def core(self) -> Core | None:
         ids = self.asn_and_router_id()
@@ -348,7 +360,8 @@ class _Device:
         )
 
     def leaf(self, other_leafs: set[str]) -> Leaf | None:
-        bridges = [i["name"] for i in self.interfaces if i["type"] == "bridge"]
+        bridge_interfaces = [i for i in self.interfaces if i["type"] == "bridge"]
+        bridges = [i["name"] for i in bridge_interfaces]
         if len(bridges) != 1:
             self.fail(f"a leaf needs exactly one bridge interface, found {len(bridges) or 'none'}.")
         lags = self.lags()
@@ -379,6 +392,7 @@ class _Device:
             peer_link=peer_links[0].lag,
             bonds=tuple(b.lag for b in bonds if b.lag is not None),
             mgmt=mgmt[0],
+            bridge_description=bridge_interfaces[0].get("description") or "",
         )
 
     def node(self) -> Node | None:

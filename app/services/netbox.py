@@ -45,6 +45,7 @@ LIST_QUERIES = {
     custom_fields
     interfaces {{
       name
+      description
       type
       mtu
       mode
@@ -54,7 +55,7 @@ LIST_QUERIES = {
       untagged_vlan {{ id vid }}
       tagged_vlans {{ id vid }}
       ip_addresses {{ address status }}
-      connected_endpoints {{ ... on InterfaceType {{ device {{ name }} }} }}
+      connected_endpoints {{ ... on InterfaceType {{ name device {{ name }} }} }}
     }}
   }}""",
     "vlan_list": f"""

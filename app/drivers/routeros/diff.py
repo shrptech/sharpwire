@@ -52,7 +52,6 @@ MENUS: Mapping[str, Menu] = {
     "interface/ethernet": Menu("baseline", ("name",)),
     "interface/bonding": Menu("item", ("name",)),
     "interface/bridge": Menu("item", ("name",)),
-    "interface/bridge/mlag": Menu("settings", ()),
     "interface/bridge/port": Menu("item", ("bridge", "interface")),
     "interface/bridge/vlan": Menu("item", ("bridge", "vlan-ids")),
     "interface/vlan": Menu("item", ("name",)),
@@ -201,6 +200,9 @@ def _changes(path: str, want: Resource, row: LiveRow) -> tuple[dict[str, str | N
     old: dict[str, str | None] = {}
     for name in _spec(path):
         if name in want.key_fields:
+            continue
+        if want.kind == "baseline" and name == "comment" and name not in desired:
+            # A port sharpwire has no text for keeps its own: there's no ownership marker on ports.
             continue
         if _compared(path, desired, name) != _compared(path, row, name):
             new[name] = desired.get(name)
@@ -429,6 +431,9 @@ def as_resources(live: LiveState, ops: Sequence[Op], menus: Iterable[str]) -> li
             for name in menu.key:
                 # A routing menu leaves out a field never written, keys included: absent and "" compare the same.
                 values.setdefault(name, row.get(name, ""))
+            if menu.kind == "baseline" and "comment" in _spec(path):
+                # Rendered even when empty, so the inverse of setting a port's first comment clears it again.
+                values.setdefault("comment", "")
             if menu.kind != "baseline" and not _owned(path, row):
                 if (path, _identity(path, row)) not in touched:
                     continue

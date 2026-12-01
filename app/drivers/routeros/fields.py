@@ -13,7 +13,10 @@ What a CHR on 7.25.1 showed (tests/fixtures/routeros/):
   it either. Their defaults are RouterOS's documented ones. That only matters for a field sharpwire doesn't render,
   and an absent field and one written back to its default compare equal, as they should;
 - `unset` isn't accepted for these fields, so a field going back to its default is written with the default;
-- virtio ports have no `l2mtu`, and a CHR has no `/interface/bridge/mlag`. Both need the hardware lab.
+- virtio ports have no `l2mtu`, which needs the hardware lab.
+
+On 7.25 there is no `/interface/bridge/mlag`: MLAG is `mlag-peer-port` and its siblings on the bridge (a CRS317 on
+7.25.2, read over REST).
 """
 
 from collections.abc import Mapping
@@ -41,6 +44,7 @@ FIELDS: Mapping[str, Mapping[str, Field]] = {
         "mtu": Field("int", "1500"),
         # Hardware-dependent, and always shown.
         "l2mtu": INT,
+        "comment": COMMENT,
         "disabled": DISABLED,
     },
     "interface/bonding": {
@@ -57,12 +61,9 @@ FIELDS: Mapping[str, Mapping[str, Field]] = {
     "interface/bridge": {
         "name": STR,
         "vlan-filtering": Field("bool", "no"),
+        "mlag-peer-port": STR,
         "comment": COMMENT,
         "disabled": DISABLED,
-    },
-    "interface/bridge/mlag": {
-        "bridge": STR,
-        "peer-port": STR,
     },
     "interface/bridge/port": {
         "bridge": STR,

@@ -5,11 +5,12 @@ diff may treat it:
 
 - `item`: sharpwire adds, changes and removes it.
 - `baseline`: it always exists on the device (a physical port). sharpwire only sets fields, and never removes it.
-- `settings`: a menu with a single row and no key (e.g. `/interface/bridge/mlag`). sharpwire only sets fields.
+- `settings`: a menu with a single row and no key. sharpwire only sets fields. No menu uses it yet.
 
-Ownership is marked on the device. Every `item` carries `comment=sharpwire`, and every ordered rule a
-`sharpwire:<chain>:<name>` comment, so the diff can remove a row sharpwire made once it's no longer rendered, and
-report every other row in the menu as unmanaged without touching it (docs/04-drivers.md#routeros-cores-and-leafs).
+Ownership is marked on the device. Every `item` carries the marker in its comment, after its text from NetBox if it
+has one (`pve1 [sharpwire]`, else `sharpwire`), and every ordered rule a `sharpwire:<chain>:<name>` comment, so the
+diff can remove a row sharpwire made once it's no longer rendered, and report every other row in the menu as unmanaged
+without touching it (docs/04-drivers.md#routeros-cores-and-leafs).
 
 Ordered menus (routing filter rules) are identified by chain plus a sharpwire comment, which the driver keeps unique
 (RouterOS itself accepts duplicate comments). Their `position` within the chain is kept separately: it isn't part of
@@ -60,19 +61,33 @@ class Resource:
 
 MARKER = "sharpwire"
 RULE_COMMENT_PREFIX = f"{MARKER}:"
+TEXT_SUFFIX = f" [{MARKER}]"
+
+
+def marked(text: str) -> str:
+    """A row's comment: its text from NetBox with the marker after it, or the bare marker. Always one line."""
+    text = " ".join(text.split())
+    return f"{text}{TEXT_SUFFIX}" if text else MARKER
+
+
+def comment_text(comment: str | None) -> str:
+    """A comment without sharpwire's marker."""
+    comment = comment or ""
+    return "" if comment == MARKER else comment.removesuffix(TEXT_SUFFIX)
 
 
 def owned(comment: str | None, chain: str | None = None) -> bool:
-    """Whether a live row's comment marks it as sharpwire's: exactly `sharpwire`, or for a filter rule (`chain` given)
-    `sharpwire:<that chain>:<name>`. A hand-written comment that merely starts with "sharpwire" doesn't count.
+    """Whether a live row's comment marks it as sharpwire's: exactly `sharpwire` or ending in ` [sharpwire]`, or for a
+    filter rule (`chain` given) `sharpwire:<that chain>:<name>`. A hand-written comment that merely starts with
+    "sharpwire" doesn't count.
     """
     if chain is None:
-        return comment == MARKER
+        return comment is not None and (comment == MARKER or comment.endswith(TEXT_SUFFIX))
     return comment is not None and comment.startswith(f"{RULE_COMMENT_PREFIX}{chain}:")
 
 
-def item(path: str, *fields: tuple[str, str], key: tuple[str, ...] = ("name",)) -> Resource:
-    return Resource(path=path, fields=(*fields, ("comment", MARKER)), key_fields=key)
+def item(path: str, *fields: tuple[str, str], key: tuple[str, ...] = ("name",), text: str = "") -> Resource:
+    return Resource(path=path, fields=(*fields, ("comment", marked(text))), key_fields=key)
 
 
 def baseline(path: str, *fields: tuple[str, str], key: tuple[str, ...] = ("name",)) -> Resource:

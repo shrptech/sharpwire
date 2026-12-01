@@ -9,16 +9,16 @@ firewall and system services are hand-configured in v1 and never touched.
 
 from ipaddress import IPv4Interface, IPv6Interface
 
-from app.drivers.routeros.resources import Resource, baseline, item, ordered, settings
+from app.drivers.routeros.resources import Resource, baseline, item, ordered
 from app.intent.models import Core, Lag, Leaf, Network, Port, PublicRange, VlanInterface
 
 # Named rules (docs/02-intent-model.md, "Rules").
 LACP = (("mode", "802.3ad"), ("lacp-rate", "1sec"))
-CORE_BOND_HASH = ("transmit-hash-policy", "layer-3-and-4")
+BOND_HASH = ("transmit-hash-policy", "layer-3-and-4")
 BGP_INSTANCE = "core"
 # BFD: FRR's defaults on the nodes (network doc Step 4c), mirrored on the cores.
 BFD = (("min-rx", "300ms"), ("min-tx", "300ms"), ("multiplier", "3"))
-EDGE_FRAME_TYPES = ("frame-types", "admit-only-vlan-tagged")
+LEAF_FRAME_TYPES = ("frame-types", "admit-only-vlan-tagged")
 UL_OUT, PUB_IN, DEFAULT_OUT = "ul-out", "pub-in", "default-out"
 
 
@@ -32,36 +32,50 @@ def underlay_connection_name(node_name: str) -> str:
 
 def _ports(ports: tuple[Port, ...]) -> list[Resource]:
     return [
-        baseline("interface/ethernet", ("name", p.name), ("l2mtu", str(p.l2mtu)), ("mtu", str(p.mtu))) for p in ports
+        baseline(
+            "interface/ethernet",
+            ("name", p.name),
+            ("l2mtu", str(p.l2mtu)),
+            ("mtu", str(p.mtu)),
+            # Rule: a port's comment is the far end of its cable. Without one, the device's comment is left alone.
+            *((("comment", p.far_end),) if p.far_end else ()),
+        )
+        for p in ports
     ]
 
 
-def _bond(lag: Lag, *extra: tuple[str, str]) -> Resource:
-    fields: list[tuple[str, str]] = [("name", lag.name), ("slaves", ",".join(p.name for p in lag.members)), *LACP]
-    fields += extra
+def _bond(lag: Lag) -> Resource:
+    fields: list[tuple[str, str]] = [
+        ("name", lag.name),
+        ("slaves", ",".join(p.name for p in lag.members)),
+        *LACP,
+        BOND_HASH,
+    ]
     if lag.mlag_id is not None:
         fields.append(("mlag-id", str(lag.mlag_id)))
     fields.append(("mtu", str(lag.mtu)))
-    return item("interface/bonding", *fields)
+    return item("interface/bonding", *fields, text=lag.description)
 
 
 def _vlan_interface(iface: VlanInterface, parent: str) -> Resource:
     fields = [("name", iface.name), ("interface", parent), ("vlan-id", str(iface.vlan_id))]
     if iface.mtu is not None:
         fields.append(("mtu", str(iface.mtu)))
-    return item("interface/vlan", *fields)
+    return item("interface/vlan", *fields, text=iface.description)
 
 
 def _addresses(ifaces: list[VlanInterface]) -> list[Resource]:
     key = ("address", "interface")
     v6 = [
-        item("ipv6/address", ("address", str(a)), ("interface", i.name), ("advertise", "no"), key=key)
+        item(
+            "ipv6/address", ("address", str(a)), ("interface", i.name), ("advertise", "no"), key=key, text=i.description
+        )
         for i in ifaces
         for a in i.addresses
         if isinstance(a, IPv6Interface)
     ]
     v4 = [
-        item("ip/address", ("address", str(a)), ("interface", i.name), key=key)
+        item("ip/address", ("address", str(a)), ("interface", i.name), key=key, text=i.description)
         for i in ifaces
         for a in i.addresses
         if isinstance(a, IPv4Interface)
@@ -92,7 +106,7 @@ def render_core(network: Network, core: Core) -> list[Resource]:
     assert ul_address is not None and pub4 is not None and pub6 is not None
 
     out = _ports(core.lag.members)
-    out.append(_bond(core.lag, CORE_BOND_HASH))
+    out.append(_bond(core.lag))
     out += [_vlan_interface(i, core.lag.name) for i in ifaces]
     out += _addresses(ifaces)
 
@@ -160,20 +174,38 @@ def render_leaf(network: Network, leaf: Leaf) -> list[Resource]:
     out = _ports(tuple(p for lag in lags for p in lag.members))
     out += [_bond(lag) for lag in lags]
 
-    out.append(item("interface/bridge", ("name", leaf.bridge), ("vlan-filtering", "yes")))
-    out.append(settings("interface/bridge/mlag", ("bridge", leaf.bridge), ("peer-port", leaf.peer_link.name)))
+    # RouterOS 7.25 has no /interface/bridge/mlag menu: MLAG is set on the bridge itself (checked on a CRS317, 7.25.2).
+    out.append(
+        item(
+            "interface/bridge",
+            ("name", leaf.bridge),
+            ("vlan-filtering", "yes"),
+            ("mlag-peer-port", leaf.peer_link.name),
+            text=leaf.bridge_description,
+        )
+    )
 
     port_key = ("bridge", "interface")
-    out.append(item("interface/bridge/port", ("bridge", leaf.bridge), ("interface", leaf.peer_link.name), key=port_key))
+    out.append(
+        item(
+            "interface/bridge/port",
+            ("bridge", leaf.bridge),
+            ("interface", leaf.peer_link.name),
+            LEAF_FRAME_TYPES,
+            key=port_key,
+            text=leaf.peer_link.description,
+        )
+    )
     for bond in leaf.bonds:
-        # Rule: edge bonds (MLAG bonds to nodes and cores) admit tagged frames only.
+        # Rule: every bridge port admits tagged frames only, the peer-link included.
         out.append(
             item(
                 "interface/bridge/port",
                 ("bridge", leaf.bridge),
                 ("interface", bond.name),
-                EDGE_FRAME_TYPES,
+                LEAF_FRAME_TYPES,
                 key=port_key,
+                text=bond.description,
             )
         )
 
@@ -190,6 +222,7 @@ def render_leaf(network: Network, leaf: Leaf) -> list[Resource]:
                 ("vlan-ids", str(vlan_id)),
                 ("tagged", ",".join(tagged)),
                 key=("bridge", "vlan-ids"),
+                text=network.fabric.vlan_name(vlan_id),
             )
         )
 

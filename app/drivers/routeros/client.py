@@ -9,7 +9,7 @@ reached by their mgmt address, which the certificate names.
 Behaviour this relies on, checked on a CHR running 7.25.1 (tests/fixtures/routeros/):
 - `.proplist` limits a GET to the listed fields; unknown names are ignored, and `.id` always comes back;
 - errors come back as `{"detail": ..., "error": <status>, "message": ...}`, and a menu the device doesn't have as
-  400 "no such command prefix" (a CHR has no `/interface/bridge/mlag`).
+  400 "no such command prefix" (7.25 has no `/interface/bridge/mlag`).
 """
 
 import logging

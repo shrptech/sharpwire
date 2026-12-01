@@ -87,7 +87,9 @@ def apply(resources_file: str, out_file: str) -> None:
 
     for path in reversed(spec["menus"]):
         for row in c.get(f"/{path}").json():
-            if row.get("comment", "").startswith("sharpwire") and row.get("dynamic") != "true":
+            comment = row.get("comment", "")
+            mine = comment.startswith("sharpwire") or comment.endswith(" [sharpwire]")
+            if mine and row.get("dynamic") != "true":
                 check(c.delete(f"/{path}/{row['.id']}"))
     for r in spec["resources"]:
         fields = r["fields"]

@@ -63,7 +63,7 @@ async def test_open_plans_carry_the_diff_and_ops(api: httpx.AsyncClient, drifted
     assert page["total"] == 1
     plan = page["items"][0]
     assert plan["diff"].startswith("~ /interface/ethernet name=sfp-sfpplus1: l2mtu")
-    assert plan["ops"][0]["action"] == "set" and plan["inverse_ops"][0]["fields"] == {"l2mtu": None}
+    assert plan["ops"][0]["action"] == "set" and plan["inverse_ops"][0]["fields"] == {"l2mtu": None, "comment": ""}
 
     one = await api.get(f"/api/plans/{plan['id']}", headers=TOKEN)
     assert one.json()["hash"] == plan["hash"]

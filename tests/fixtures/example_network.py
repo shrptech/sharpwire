@@ -33,12 +33,13 @@ def v6(address: str) -> IPv6Interface:
     return IPv6Interface(address)
 
 
-def sfp(n: int) -> Port:
-    return Port(name=f"sfp-sfpplus{n}", mtu=9216, l2mtu=9500)
+def sfp(n: int, far_end: str) -> Port:
+    return Port(name=f"sfp-sfpplus{n}", mtu=9216, l2mtu=9500, far_end=far_end)
 
 
 FABRIC = Fabric(
     overlay_asn=65000,
+    vlan_names=((MGMT, "mgmt"), (UL_A, "underlay-a"), (UL_B, "underlay-b"), (PUB, "public-handoff")),
     mgmt_vlan_id=MGMT,
     vtep_prefix=IPv6Network("2001:db8:ffff::/64"),
     underlay=(
@@ -84,12 +85,14 @@ NODES = tuple(node(i) for i in (1, 2, 3))
 
 def core(name: str, asn: int, router_id: str, mgmt: str, underlay: tuple[int, str], pub4: str, pub6: str) -> Core:
     ul_vlan, ul_address = underlay
+    leaf_port = 13 if name == "core-a" else 14
+    ports = (sfp(1, f"leaf-a-sfp-sfpplus{leaf_port}"), sfp(2, f"leaf-b-sfp-sfpplus{leaf_port}"))
     return Core(
         name=name,
         managed=True,
         asn=asn,
         router_id=IPv4Address(router_id),
-        lag=Lag(name="bond-leafs", members=(sfp(1), sfp(2)), mtu=9216, tagged_vlans=(MGMT, ul_vlan, PUB)),
+        lag=Lag(name="bond-leafs", members=ports, mtu=9216, tagged_vlans=(MGMT, ul_vlan, PUB)),
         vlan_interfaces=(
             VlanInterface(name=f"vlan{MGMT}", vlan_id=MGMT, mtu=1500, addresses=(v6(mgmt),)),
             VlanInterface(name=f"vlan{ul_vlan}", vlan_id=ul_vlan, mtu=9216, addresses=(v6(ul_address),)),
@@ -110,9 +113,23 @@ CORES = (
 )  # fmt: skip
 
 
-def leaf_bonds() -> tuple[Lag, ...]:
+def leaf_bonds(leaf: str) -> tuple[Lag, ...]:
+    nic = 1 if leaf == "a" else 2
+
     def bond(name: str, peer: str, port: int, mlag_id: int, vlans: tuple[int, ...]) -> Lag:
-        return Lag(name=name, members=(sfp(port),), mtu=9216, peer=peer, mlag_id=mlag_id, tagged_vlans=vlans)
+        # NetBox describes the node bonds only, so the goldens cover rows with and without a description.
+        is_node = peer.startswith("pve")
+        text = peer if is_node else ""
+        far_end = f"{peer}-eno{nic}" if is_node else f"{peer}-sfp-sfpplus{nic}"
+        return Lag(
+            name=name,
+            members=(sfp(port, far_end),),
+            mtu=9216,
+            peer=peer,
+            mlag_id=mlag_id,
+            tagged_vlans=vlans,
+            description=text,
+        )
 
     return (
         bond("bond-coreA", "core-a", 13, 21, (MGMT, UL_A, PUB)),
@@ -127,9 +144,13 @@ LEAFS = tuple(
         managed=True,
         bridge="bridge",
         peer_link=Lag(
-            name="peer-link", members=(sfp(15), sfp(16)), mtu=9216, peer=f"leaf-{other}", tagged_vlans=FABRIC_VLANS
+            name="peer-link",
+            members=(sfp(15, f"leaf-{other}-sfp-sfpplus15"), sfp(16, f"leaf-{other}-sfp-sfpplus16")),
+            mtu=9216,
+            peer=f"leaf-{other}",
+            tagged_vlans=FABRIC_VLANS,
         ),
-        bonds=leaf_bonds(),
+        bonds=leaf_bonds(x),
         mgmt=VlanInterface(name="mgmt", vlan_id=MGMT, addresses=(v6(f"2001:db8:100::{suffix}/64"),)),
     )
     for x, other, suffix in (("a", "b", "f1"), ("b", "a", "f2"))

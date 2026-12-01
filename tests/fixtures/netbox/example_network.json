@@ -84,6 +84,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -112,13 +113,15 @@
             {
               "device": {
                 "name": "leaf-a"
-              }
+              },
+              "name": "sfp-sfpplus13"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-leafs"
@@ -136,13 +139,15 @@
             {
               "device": {
                 "name": "leaf-b"
-              }
+              },
+              "name": "sfp-sfpplus13"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-leafs"
@@ -161,6 +166,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:100::2/64",
@@ -187,6 +193,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:101::1/64",
@@ -213,6 +220,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "10.250.0.1/24",
@@ -259,6 +267,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -287,13 +296,15 @@
             {
               "device": {
                 "name": "leaf-a"
-              }
+              },
+              "name": "sfp-sfpplus14"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-leafs"
@@ -311,13 +322,15 @@
             {
               "device": {
                 "name": "leaf-b"
-              }
+              },
+              "name": "sfp-sfpplus14"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-leafs"
@@ -336,6 +349,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:100::3/64",
@@ -362,6 +376,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:102::1/64",
@@ -388,6 +403,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "10.250.0.2/24",
@@ -434,6 +450,7 @@
             "l2mtu": null,
             "mlag_id": 21
           },
+          "description": "",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -463,6 +480,7 @@
             "l2mtu": null,
             "mlag_id": 22
           },
+          "description": "",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -492,6 +510,7 @@
             "l2mtu": null,
             "mlag_id": 11
           },
+          "description": "pve1",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -525,6 +544,7 @@
             "l2mtu": null,
             "mlag_id": 12
           },
+          "description": "pve2",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -558,6 +578,7 @@
             "l2mtu": null,
             "mlag_id": 13
           },
+          "description": "pve3",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -591,6 +612,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": null,
           "mode": null,
@@ -607,6 +629,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:100::f1/64",
@@ -633,6 +656,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -665,13 +689,15 @@
             {
               "device": {
                 "name": "pve1"
-              }
+              },
+              "name": "eno1"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-pve1"
@@ -689,13 +715,15 @@
             {
               "device": {
                 "name": "pve2"
-              }
+              },
+              "name": "eno1"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-pve2"
@@ -713,13 +741,15 @@
             {
               "device": {
                 "name": "pve3"
-              }
+              },
+              "name": "eno1"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-pve3"
@@ -737,13 +767,15 @@
             {
               "device": {
                 "name": "core-a"
-              }
+              },
+              "name": "sfp-sfpplus1"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-coreA"
@@ -761,13 +793,15 @@
             {
               "device": {
                 "name": "core-b"
-              }
+              },
+              "name": "sfp-sfpplus1"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-coreB"
@@ -785,13 +819,15 @@
             {
               "device": {
                 "name": "leaf-b"
-              }
+              },
+              "name": "sfp-sfpplus15"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "peer-link"
@@ -809,13 +845,15 @@
             {
               "device": {
                 "name": "leaf-b"
-              }
+              },
+              "name": "sfp-sfpplus16"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "peer-link"
@@ -850,6 +888,7 @@
             "l2mtu": null,
             "mlag_id": 21
           },
+          "description": "",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -879,6 +918,7 @@
             "l2mtu": null,
             "mlag_id": 22
           },
+          "description": "",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -908,6 +948,7 @@
             "l2mtu": null,
             "mlag_id": 11
           },
+          "description": "pve1",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -941,6 +982,7 @@
             "l2mtu": null,
             "mlag_id": 12
           },
+          "description": "pve2",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -974,6 +1016,7 @@
             "l2mtu": null,
             "mlag_id": 13
           },
+          "description": "pve3",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1007,6 +1050,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": null,
           "mode": null,
@@ -1023,6 +1067,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:100::f2/64",
@@ -1049,6 +1094,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1081,13 +1127,15 @@
             {
               "device": {
                 "name": "pve1"
-              }
+              },
+              "name": "eno2"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-pve1"
@@ -1105,13 +1153,15 @@
             {
               "device": {
                 "name": "pve2"
-              }
+              },
+              "name": "eno2"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-pve2"
@@ -1129,13 +1179,15 @@
             {
               "device": {
                 "name": "pve3"
-              }
+              },
+              "name": "eno2"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-pve3"
@@ -1153,13 +1205,15 @@
             {
               "device": {
                 "name": "core-a"
-              }
+              },
+              "name": "sfp-sfpplus2"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-coreA"
@@ -1177,13 +1231,15 @@
             {
               "device": {
                 "name": "core-b"
-              }
+              },
+              "name": "sfp-sfpplus2"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond-coreB"
@@ -1201,13 +1257,15 @@
             {
               "device": {
                 "name": "leaf-a"
-              }
+              },
+              "name": "sfp-sfpplus15"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "peer-link"
@@ -1225,13 +1283,15 @@
             {
               "device": {
                 "name": "leaf-a"
-              }
+              },
+              "name": "sfp-sfpplus16"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "peer-link"
@@ -1266,6 +1326,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1299,6 +1360,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:100::11/64",
@@ -1325,6 +1387,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:101::11/64",
@@ -1351,6 +1414,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:102::11/64",
@@ -1377,6 +1441,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "10.250.0.11/24",
@@ -1407,6 +1472,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:ffff::11/128",
@@ -1427,13 +1493,15 @@
             {
               "device": {
                 "name": "leaf-a"
-              }
+              },
+              "name": "sfp-sfpplus1"
             }
           ],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond0"
@@ -1451,13 +1519,15 @@
             {
               "device": {
                 "name": "leaf-b"
-              }
+              },
+              "name": "sfp-sfpplus1"
             }
           ],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond0"
@@ -1492,6 +1562,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1525,6 +1596,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:100::12/64",
@@ -1551,6 +1623,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:101::12/64",
@@ -1577,6 +1650,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:102::12/64",
@@ -1603,6 +1677,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "10.250.0.12/24",
@@ -1633,6 +1708,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:ffff::12/128",
@@ -1653,13 +1729,15 @@
             {
               "device": {
                 "name": "leaf-a"
-              }
+              },
+              "name": "sfp-sfpplus2"
             }
           ],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond0"
@@ -1677,13 +1755,15 @@
             {
               "device": {
                 "name": "leaf-b"
-              }
+              },
+              "name": "sfp-sfpplus2"
             }
           ],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond0"
@@ -1718,6 +1798,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1751,6 +1832,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:100::13/64",
@@ -1777,6 +1859,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:101::13/64",
@@ -1803,6 +1886,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:102::13/64",
@@ -1829,6 +1913,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "10.250.0.13/24",
@@ -1859,6 +1944,7 @@
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [
             {
               "address": "2001:db8:ffff::13/128",
@@ -1879,13 +1965,15 @@
             {
               "device": {
                 "name": "leaf-a"
-              }
+              },
+              "name": "sfp-sfpplus3"
             }
           ],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond0"
@@ -1903,13 +1991,15 @@
             {
               "device": {
                 "name": "leaf-b"
-              }
+              },
+              "name": "sfp-sfpplus3"
             }
           ],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
           "ip_addresses": [],
           "lag": {
             "name": "bond0"

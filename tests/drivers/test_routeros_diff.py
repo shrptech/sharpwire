@@ -10,6 +10,7 @@ from app.drivers.routeros.diff import MENUS, LiveStateError, simulate, table_ord
 from app.drivers.routeros.fields import FIELDS, Field, normalise
 from app.drivers.routeros.plan import CORE_MENUS, LEAF_MENUS, fingerprint, plan_core, plan_leaf
 from app.drivers.routeros.render import render_core, render_leaf
+from app.drivers.routeros.resources import comment_text, marked, owned
 from app.intent.models import Network
 from app.schemas.plan import PlanDraft
 from tests.drivers.routeros_device import device_view, link, row
@@ -107,13 +108,13 @@ def test_a_changed_field_is_set_back() -> None:
 
 def test_a_managed_field_set_by_hand_goes_back_to_its_default() -> None:
     live = leaf_live()
-    row(live, "interface/bonding", name="bond-pve1")["transmit-hash-policy"] = "layer-3-and-4"
+    row(live, "interface/bonding", name="bond-pve1")["disabled"] = "true"
     row(live, "interface/bridge/port", interface="peer-link")["disabled"] = "true"
 
     draft = plan_leaf(NETWORK, LEAF_A, live)
 
     assert [op.describe() for op in draft.ops] == [
-        "~ /interface/bonding name=bond-pve1: transmit-hash-policy: layer-3-and-4 -> (default)",
+        "~ /interface/bonding name=bond-pve1: disabled: true -> (default)",
         "~ /interface/bridge/port bridge=bridge interface=peer-link: disabled: true -> (default)",
     ]
     assert_converges(draft, NETWORK, live, leaf=True)
@@ -427,7 +428,7 @@ def test_a_bgp_instance_change_is_a_warning() -> None:
 
 def test_a_peer_link_bridge_port_or_a_disabled_peer_link_vlan_is_a_warning_and_the_port_a_guard() -> None:
     live = leaf_live()
-    row(live, "interface/bridge/port", interface="peer-link")["frame-types"] = "admit-only-vlan-tagged"
+    row(live, "interface/bridge/port", interface="peer-link")["frame-types"] = "admit-all"
     row(live, "interface/bridge/vlan", vlan_ids="300")["disabled"] = "true"
 
     draft = plan_leaf(NETWORK, LEAF_A, live)
@@ -442,15 +443,103 @@ def test_a_peer_link_bridge_port_or_a_disabled_peer_link_vlan_is_a_warning_and_t
 
 def test_leaf_mlag_and_peer_link_vlan_changes_are_warnings() -> None:
     live = leaf_live()
-    row(live, "interface/bridge/mlag", bridge="bridge")["peer-port"] = "sfp-sfpplus15"
+    row(live, "interface/bridge", name="bridge")["mlag-peer-port"] = "sfp-sfpplus15"
     vlan = row(live, "interface/bridge/vlan", vlan_ids="300")
     vlan["tagged"] = vlan["tagged"].replace("peer-link,", "")
 
     draft = plan_leaf(NETWORK, LEAF_A, live)
 
-    assert [w.code for w in draft.warnings] == ["leaf_mlag", "leaf_peer_link_vlans"]
-    assert draft.warnings[1].message == "leaf-a: the peer-link's VLANs change (300)."
+    # The bridge carries mgmt too, so its change is a mgmt path warning as well.
+    assert [w.code for w in draft.warnings] == ["mgmt_path", "leaf_mlag", "leaf_peer_link_vlans"]
+    assert draft.warnings[2].message == "leaf-a: the peer-link's VLANs change (300)."
     assert_converges(draft, NETWORK, live, leaf=True)
+
+
+# --- Comments: NetBox's text with sharpwire's marker ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("comment", "mine"),
+    [
+        ("sharpwire", True),
+        ("pve1 [sharpwire]", True),
+        ("[sharpwire] pve1", False),
+        ("pve1[sharpwire]", False),
+        ("ask sharpwire", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_ownership_is_the_bare_marker_or_the_suffix(comment: str | None, mine: bool) -> None:
+    assert owned(comment) is mine
+    # The suffix never makes a filter rule sharpwire's.
+    assert not owned(comment, chain="ul-out")
+
+
+def test_a_comment_is_one_line_and_gives_its_text_back() -> None:
+    assert marked(" pve1\n uplink ") == "pve1 uplink [sharpwire]"
+    assert comment_text(marked("pve1")) == "pve1"
+    assert marked(" ") == "sharpwire" and comment_text("sharpwire") == ""
+
+
+def test_adopting_a_row_keeps_a_comment_netbox_has() -> None:
+    live = leaf_live()
+    row(live, "interface/bonding", name="bond-pve1")["comment"] = "pve1"
+
+    draft = plan_leaf(NETWORK, LEAF_A, live)
+
+    assert [op.fields for op in draft.ops] == [{"comment": "pve1 [sharpwire]"}]
+    assert draft.warnings == () and draft.guard_violations == ()
+    assert_converges(draft, NETWORK, live, leaf=True)
+
+
+def test_adopting_a_row_warns_when_it_loses_a_hand_written_comment() -> None:
+    live = leaf_live()
+    row(live, "interface/bonding", name="peer-link")["comment"] = "interlink"
+
+    draft = plan_leaf(NETWORK, LEAF_A, live)
+
+    assert [w.code for w in draft.warnings if w.code == "comment_replaced"] == ["comment_replaced"]
+    assert '"interlink"' in draft.warnings[0].message
+    assert_converges(draft, NETWORK, live, leaf=True)
+
+
+def test_a_port_comment_comes_from_the_cabling_and_rolls_back() -> None:
+    live = leaf_live()
+    for before in (None, "", "old text"):
+        port = row(live, "interface/ethernet", name="sfp-sfpplus1")
+        if before is None:
+            port.pop("comment", None)
+        else:
+            port["comment"] = before
+        draft = plan_leaf(NETWORK, LEAF_A, live)
+        assert [op.fields for op in draft.ops] == [{"comment": "pve1-eno1"}]
+        assert draft.guard_violations == ()
+        assert_converges(draft, NETWORK, live, leaf=True)
+
+
+def test_a_port_without_a_known_far_end_keeps_its_comment() -> None:
+    bonds = tuple(
+        bond.model_copy(update={"members": tuple(p.model_copy(update={"far_end": ""}) for p in bond.members)})
+        for bond in LEAF_A.bonds
+    )
+    leaf = LEAF_A.model_copy(update={"bonds": bonds})
+    live = leaf_live()
+    row(live, "interface/ethernet", name="sfp-sfpplus1")["comment"] = "by hand"
+    # A set of another field, and its inverse, leave the comment alone too.
+    row(live, "interface/ethernet", name="sfp-sfpplus1")["mtu"] = "1500"
+    draft = plan_leaf(NETWORK, leaf, live)
+    assert [op.fields for op in draft.ops] == [{"mtu": "9216"}]
+    assert [op.fields for op in draft.inverse_ops] == [{"mtu": "1500"}]
+
+
+def test_a_row_marked_with_text_is_removed_once_its_not_rendered() -> None:
+    live = leaf_live()
+    live["interface/vlan"].append(
+        {".id": "*B1", "name": "old", "interface": "bridge", "vlan-id": "77", "comment": "old vlan [sharpwire]"}
+    )
+    draft = plan_leaf(NETWORK, LEAF_A, live)
+    assert [(op.action, op.key) for op in draft.ops] == [("remove", {"name": "old"})]
 
 
 # --- Fingerprint, scope and the field table ----------------------------------------------------------------------------

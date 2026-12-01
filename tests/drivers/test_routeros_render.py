@@ -23,12 +23,17 @@ def test_leaf_a_matches_golden() -> None:
     assert rendered == (GOLDEN / "leaf-a.rsc").read_text()
 
 
-def test_leaf_b_differs_only_in_mgmt_address() -> None:
-    # Network doc A.1: "Leaf B is identical apart from its mgmt address (::f2)."
+def test_leaf_b_differs_only_in_mgmt_address_and_port_comments() -> None:
     network = example_network()
     a = to_rsc(render_leaf(network, network.leafs[0]))
     b = to_rsc(render_leaf(network, network.leafs[1]))
-    assert b == a.replace("2001:db8:100::f1/64", "2001:db8:100::f2/64")
+    a = a.replace("2001:db8:100::f1/64", "2001:db8:100::f2/64")
+
+    def without_port_comments(rsc: str) -> list[str]:
+        return [line.split(" comment=")[0] if line.startswith("set [find") else line for line in rsc.splitlines()]
+
+    assert without_port_comments(b) == without_port_comments(a)
+    assert "comment=leaf-a-sfp-sfpplus15" in b and "comment=leaf-b-sfp-sfpplus15" in a
 
 
 @pytest.mark.parametrize("device", ["core-a", "core-b", "leaf-a", "leaf-b"])

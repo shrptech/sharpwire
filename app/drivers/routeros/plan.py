@@ -10,7 +10,7 @@ filtering, or change the mgmt bridge VLAN or a carrying bridge port. Other chang
 warnings. A set that only adds sharpwire's marker (adopting a hand-bootstrapped row) is neither.
 
 Warnings (docs/02-intent-model.md#plan-warnings): the mgmt path as above; a core's BGP instance; a leaf's MLAG config,
-the peer-link and its VLANs. Each kind of warning appears once per plan.
+the peer-link and its VLANs; hand-written comments that adoption replaces. Each kind of warning appears once per plan.
 """
 
 import hashlib
@@ -22,7 +22,7 @@ from app.drivers.routeros import diff as routeros_diff
 from app.drivers.routeros.diff import MENUS, LiveState
 from app.drivers.routeros.fields import FIELDS, normalise
 from app.drivers.routeros.render import render_core, render_leaf
-from app.drivers.routeros.resources import Resource
+from app.drivers.routeros.resources import Resource, comment_text, owned
 from app.intent.models import Core, Leaf, Network
 from app.schemas.plan import Op, PlanDraft, PlanWarning
 
@@ -41,7 +41,6 @@ LEAF_MENUS = (
     "interface/ethernet",
     "interface/bonding",
     "interface/bridge",
-    "interface/bridge/mlag",
     "interface/bridge/port",
     "interface/bridge/vlan",
     "interface/vlan",
@@ -192,12 +191,34 @@ def _mgmt_checks(target: str, ops: Sequence[Op], path: MgmtPath) -> tuple[list[s
     return violations, warnings
 
 
+def _comment_warnings(target: str, ops: Sequence[Op]) -> list[PlanWarning]:
+    """Adopting a row sets its comment from NetBox, which loses a hand-written one that NetBox doesn't have."""
+    lost = []
+    for op in ops:
+        before = op.before.get("comment")
+        # Ordered rules are keyed by their comment, so they're never adopted.
+        if op.action != "set" or not before or "comment" not in op.fields or owned(before):
+            continue
+        if comment_text(op.fields["comment"]) != before:
+            lost.append(f'"{before}"')
+    if not lost:
+        return []
+    text = ", ".join(dict.fromkeys(lost))
+    return [
+        PlanWarning(
+            code="comment_replaced",
+            message=f"{target}: hand-written comments are replaced: {text}. Put them in NetBox first to keep them.",
+        )
+    ]
+
+
 def _draft(
     target: str, desired: list[Resource], live: LiveState, menus: Sequence[str], mgmt: str, mgmt_vlan_id: int
 ) -> tuple[PlanDraft, list[Op]]:
     result = routeros_diff.diff(desired, live, menus)
     ops = list(result.ops)
     violations, warnings = _mgmt_checks(target, ops, mgmt_path(desired, live, mgmt, mgmt_vlan_id))
+    warnings += _comment_warnings(target, ops)
     draft = PlanDraft(
         target=target,
         ops=result.ops,
@@ -235,7 +256,8 @@ def plan_leaf(network: Network, leaf: Leaf, live: LiveState) -> PlanDraft:
             continue
         bond = op.path == "interface/bonding" and (op.key == {"name": peer_link} or "mlag-id" in op.fields | op.before)
         port = op.path == "interface/bridge/port" and op.key.get("interface") == peer_link
-        if op.path == "interface/bridge/mlag" or bond or port:
+        bridge = op.path == "interface/bridge" and "mlag-peer-port" in op.fields | op.before
+        if bridge or bond or port:
             mlag = True
         elif op.path == "interface/bridge/vlan":
             vlan = op.key["vlan-ids"]

@@ -59,6 +59,11 @@ class Fabric(_Frozen):
     vtep_prefix: IPv6Network
     underlay: tuple[UnderlayVlan, ...]
     handoff: PublicHandoff
+    # VLAN ID and NetBox name, for the comments on the leafs' bridge VLANs.
+    vlan_names: tuple[tuple[int, str], ...] = ()
+
+    def vlan_name(self, vlan_id: int) -> str:
+        return dict(self.vlan_names).get(vlan_id, "")
 
     @cached_property
     def underlay_ids(self) -> frozenset[int]:
@@ -74,6 +79,8 @@ class Port(_Frozen):
     name: str
     mtu: int
     l2mtu: int
+    # The other end of its cable, `<device>-<interface>`, or empty when there isn't exactly one.
+    far_end: str = ""
 
 
 class Lag(_Frozen):
@@ -89,6 +96,7 @@ class Lag(_Frozen):
     peer: str | None = None
     mlag_id: int | None = None
     tagged_vlans: tuple[int, ...] = ()
+    description: str = ""
 
 
 class VlanInterface(_Frozen):
@@ -98,6 +106,7 @@ class VlanInterface(_Frozen):
     vlan_id: int
     mtu: int | None = None
     addresses: tuple[IPv4Interface | IPv6Interface, ...] = ()
+    description: str = ""
 
     @model_validator(mode="after")
     def _one_address_per_family(self) -> Self:
@@ -159,6 +168,7 @@ class Leaf(_Frozen):
     peer_link: Lag
     bonds: tuple[Lag, ...]
     mgmt: VlanInterface
+    bridge_description: str = ""
 
 
 class Network(_Frozen):
