@@ -57,7 +57,7 @@ The single record of decisions. Other docs link here rather than restate them.
 | VRRP | Version 3, rendered from NetBox FHRP groups (one per address family), for the public VLANs and the mgmt gateway. No preemption. The mgmt hard guard covers it |
 | Public VLANs | One NetBox VLAN group, 200–299, whose range the leafs carry as one row |
 | Core link | Two iBGP sessions with equal preference: one over a direct cable, one over a VLAN across the leafs (L2 only there). `local.address` pinned on every connection |
-| Core addresses | A loopback per core, the management address. Only the virtual address on mgmt. Public VLANs: open |
+| Core addresses | A loopback per core, the management address. Only the virtual address on mgmt and on every public VLAN: public traffic goes through the master's CPU, stateful filtering works (Dec 2, 2026) |
 | Node mgmt | `vmbr0.<mgmt>`, on the bridge VMs use; permissions keep VMs off it |
 | BGP from NetBox | In v1, right after VRRP: upstream and iBGP from `netbox_bgp`. By hand until then |
 | Comments on devices | `<text from NetBox> [sharpwire]` marks owned rows; physical ports get the far end of their cable, unmarked |

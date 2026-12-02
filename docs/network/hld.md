@@ -43,7 +43,7 @@ Leafs carry the whole public range, so adding a public VLAN changes only NetBox,
 
 - **Same VLAN:** across the leafs.
 - **Between VLANs, and outbound:** through the VRRP master.
-- **Inbound:** either core, straight onto the VLAN. Public traffic is asymmetric, so stateful filtering needs care: whether public VLANs get the cores' own addresses and stateless filters is [open](public-vlan-vrrp.md#open-questions).
+- **Inbound:** either core. The backup has no route onto the VLAN, so it hands the traffic to the master over a core link, and everything public passes the master's stateful filter (in the CPU, not offloaded).
 
 ## 6. Resilience
 

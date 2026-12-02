@@ -32,7 +32,7 @@ These must be done before customers use the public VLANs.
 | # | Change in sharpstack |
 | --- | --- |
 | 1 | Every NIC on a public VLAN has `firewall=1`, with `macfilter` and `ipfilter` on, and IP protocol 112 dropped in both directions. A NIC without them can hijack its VLAN's gateway ([Isolation](network/public-vlan-vrrp.md#isolation)) |
-| 2 | Use the FHRP group's virtual address as the gateway instead of reserving network+1 itself, and never hand out the cores' own addresses |
+| 2 | Use the FHRP group's virtual address as the gateway instead of reserving network+1 itself, and never hand it out to a VM |
 | 3 | Keep the `vpc` feature off for every organization until phase 2 (`app/services/features.py`), so it makes no SDN writes |
 | 4 | Reach the IPv6-only mgmt network: enable IPv6 on the compose network (`docker-compose.prod.yml`). `ssh_node_host_overrides` then holds IPv6 literals |
 

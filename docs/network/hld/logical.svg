@@ -7,10 +7,10 @@
   </g>
   <g text-anchor="middle">
     <text x="250" y="42" font-weight="bold">Core A · VRRP priority 200</text>
-    <text x="250" y="62" font-size="11">loopback ::1 · vlan200 .2 / ::2</text>
+    <text x="250" y="62" font-size="11">loopback ::1 · no own address on VLANs</text>
     <text x="250" y="79" font-size="11">gateways .1 / ::1 while master</text>
     <text x="650" y="42" font-weight="bold">Core B · VRRP priority 100</text>
-    <text x="650" y="62" font-size="11">loopback ::2 · vlan200 .3 / ::3</text>
+    <text x="650" y="62" font-size="11">loopback ::2 · no own address on VLANs</text>
     <text x="650" y="79" font-size="11">gateways .1 / ::1 while master</text>
     <text x="450" y="52" font-size="11" fill="#555">iBGP: direct link + VLAN 4000</text>
     <text x="450" y="80" font-size="11" fill="#555">(by hand until build step 6)</text>

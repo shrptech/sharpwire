@@ -21,7 +21,7 @@ The examples use documentation prefixes. Items marked **(verify)** come from doc
 | Mgmt, VLAN 10 | 2001:db8:100::/64 | Gateway `::1` (VRRP only: the cores have no address of their own here), nodes `::101`…, leafs `::21`/`::22` ([site standard](../10-site-standard.md#addressing)). MTU 1500 |
 | Public VLANs | 200–299 | One per VNet. The range is a NetBox VLAN group |
 | Public ranges | 198.51.100.0/24 + 2001:db8:70::/48 | Public subnets are carved from these |
-| VLAN 200 | 198.51.100.0/26 + 2001:db8:70:200::/64 | Gateway `.1`/`::1`, core A `.2`/`::2`, core B `.3`/`::3`. MTU 1500 |
+| VLAN 200 | 198.51.100.0/26 + 2001:db8:70:200::/64 | Gateway `.1`/`::1`, VRRP only: the cores have no address of their own. MTU 1500 |
 | VRRP IDs | mgmt IPv6 10; public IPv4 1, IPv6 2 | One FHRP group per family in NetBox. A VRID only has to be unique within its VLAN |
 | Core loopbacks | 2001:db8:ff::/64 | Core A `::1`, core B `::2`, /128 on `lo` |
 | Core link | direct cable, plus VLAN 4000 over the leafs | iBGP. VLAN 4000 is the backup path, L2 only on the leafs |
@@ -105,23 +105,21 @@ add name=vrrp200-v6 interface=vlan200 vrid=2  version=3 v3-protocol=ipv6 priorit
 /ipv6 address
 add address=2001:db8:ff::1/128      interface=lo         advertise=no
 add address=2001:db8:100::1/64      interface=vrrp10-v6  advertise=no
-add address=2001:db8:70:200::2/64   interface=vlan200    advertise=no
 add address=2001:db8:70:200::1/64   interface=vrrp200-v6 advertise=no
 /ip address
-add address=198.51.100.2/26 interface=vlan200
 add address=198.51.100.1/32 interface=vrrp200-v4
 ```
 
-Core B has loopback `::2`, `::3`/`.3` on VLAN 200 and `priority=100`. The virtual addresses are the same on both.
+Core B has loopback `::2` and `priority=100`. The virtual addresses are the same on both.
 
 - **VLANs sit on a bridge over the bond,** which L3 hardware offload needs (CCR2116, on and in use).
 - **Each core has a loopback** on `lo`, a /128 shared over iBGP. It's the core's management address: it doesn't depend on one link.
 - **One VRRP interface per VLAN and family.** Verified on CCR2116 with RouterOS 7.25.2 for IPv6: a /64 virtual address, and no address of the core's own on the VLAN (advertisements use link-local). IPv4 is untested **(verify)**, including whether it needs an address on the VLAN interface.
-- **Mgmt has only the virtual address. Never give a core its own address on a VLAN behind a stateful filter,** for two reasons:
+- **Mgmt and the public VLANs have only the virtual address** (public VLANs decided Dec 2, 2026). **Never give a core its own address on a VLAN behind a stateful filter,** for two reasons:
   - the backup would have a connected route, deliver replies that arrive at it straight onto the VLAN, and drop them, because its connection tracking never saw the request. With only the VRRP address, a backup has no connected route and hands the traffic to the master;
   - a connected route on a VLAN interface can be hardware-offloaded, and offloaded traffic skips the firewall. The route on the VRRP interface isn't offloaded, and the forward filter was shown to drop outside traffic to mgmt with offload on.
 - **No preemption** (decided again Dec 2, 2026). The first deployed cores still run with preemption on, and get `preemption-mode=no` as a planned change.
-- **Public VLANs: open** ([below](#open-questions)). The example gives the cores their own addresses there, which fits stateless filtering only.
+- **Public traffic goes through the master's CPU** as a result: it isn't offloaded, and the stateful filter sees both directions. Whether the CPU is enough is [open](#open-questions). IPv4 VRRP without an address of the core's own is being tested **(verify)**.
 
 Done by hand on the cores, outside what sharpwire renders (BGP until [build step 6](../08-testing-build-plan-risks.md#build-plan)):
 
@@ -235,7 +233,7 @@ sharpstack owns the per-VM firewall, so this protection is part of its contract 
 | VM to VM, same VLAN | Across the leafs, never through a core |
 | VM to VM, different VLANs | Through the VRRP master |
 | VM to the internet | VRRP master, then upstream (or over iBGP to the other core) |
-| Internet to a VM | Either core, straight onto the VLAN |
+| Internet to a VM | Either core; the backup hands it to the master over a core link |
 
 | Failure | Effect | Recovery |
 | --- | --- | --- |
@@ -270,11 +268,10 @@ Failover tests: pull a bond member, reboot a leaf, power off the master (and bri
 | An iBGP or upstream session drops when an address is added | The connection has no `local.address` | Pin it on every connection |
 | Pings over the VPN drop, from several targets at once | Anything on the path: measure each hop, the VPN endpoint included, and from inside | Don't conclude from one vantage point |
 | Traffic stops when a core's upstream fails | No iBGP between the cores | Step 2 |
-| Large transfers fail one way only | Stateful filtering with asymmetric paths | Use stateless rules for public traffic |
+| Large transfers fail one way only | Stateful filtering with asymmetric paths: a core has its own address on the VLAN | Remove it: VRRP only |
 | A VNet doesn't come up on one node | `vmbr0` is missing there | Apply that node's files, then SDN again |
 
 ## Open questions
 
-- **Public VLANs: own addresses and stateless filters, or VRRP only?** Own addresses let both cores deliver, at hardware speed, with no stateful filter. VRRP only keeps traffic in the CPU and filterable, through one core. Decide before the intent rework; validation and the render differ.
 - Is the cores' CPU enough for public traffic that isn't offloaded?
 - Failover hasn't been tested: VRRP, either core link, a node's bond legs, the loopbacks.
