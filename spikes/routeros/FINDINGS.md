@@ -109,3 +109,44 @@ Note `use-bfd` reads back as `"true"` after being written as `"yes"`: the diff m
 - REST client: `rest.py`
 - Per question: `q2_policies.py`, `cleanup_q2.py`, `q3_rollback.py`, `ids_snapshot.py`, `q4_core.py`
 - Golden check: `golden_apply.py`
+
+## 2026-12-02: IPv4 VRRPv3 with only the virtual address
+
+Question: can a core run IPv4 VRRP on a public VLAN with no IPv4 address of its own there (the "VRRP only" design, as for IPv6)? Two throwaway CHRs (7.25.1, TCG) on a private segment, a Linux netns client tagged in VLAN 200, `version=3 v3-protocol=ipv4 vrid=1 priority=200/100 interval=1s preemption-mode=no`, loopbacks 192.0.2.1/.2 on `lo`. Both CHRs were removed afterwards.
+
+**Answer: no.** RouterOS refuses it. With only the virtual address (as /32 or /26), on both routers:
+
+```
+0 I ;;; No IPv4 address!
+    name="vrrp200-v4" ... interface=vlan200 vrid=1 priority=200 ... version=3 v3-protocol=ipv4
+1  I address=198.51.100.1/26 network=198.51.100.0 interface=vrrp200-v4
+```
+
+No advertisements on the wire (tcpdump: 0 packets), no master, the client's ARP for .1 stays `INCOMPLETE`. The mask on the virtual address makes no difference.
+
+**Smallest fix: an own `/32` on the VLAN interface, and the virtual address with the subnet mask.** The /32 need not be public: `169.254.200.2/32` (A) and `.3/32` (B) work, and the advertisements use it as source:
+
+```
+00:00:5e:00:01:01 > 01:00:5e:00:00:12, vlan 200: 169.254.200.2 > 224.0.0.18: VRRPv3, Advertisement, vrid 1, prio 200, intvl 100cs, addrs: 198.51.100.1
+```
+
+One master, the backup stays backup (only A's adverts on the wire, 29 in 30 s). Routes, master then backup:
+
+```
+DAc 169.254.200.2/32  vlan200     | DAc 169.254.200.3/32  vlan200
+DAc 198.51.100.0/26   vrrp200-v4  | (198.51.100.1/26 on vrrp200-v4 is I, no route)
+```
+
+So the backup still has **no connected route onto the VLAN**; the /32 doesn't bring back the problem the design avoids. The virtual address must carry the mask: with `198.51.100.1/32` on the VRRP interface the master has no route to the subnet (`/ping 198.51.100.10` → `no route`) and the client gets no replies.
+
+- **Client:** `198.51.100.1 lladdr 00:00:5e:00:01:01`; pings to .1 and through it to A's loopback succeed; the master's ARP entry for the client is on `vrrp200-v4`.
+- **Failover, master's VRRP disabled:** B took over, 4 pings lost at 0.2 s (≈0.8 s). Re-enabling A: A stays backup, only B advertises (`preemption-mode=no` holds).
+- **Failover, master's link silently cut** (tap down; the guest sees no carrier loss, so it stays master in isolation): ≈2.8–3.2 s gap (14 and 16 pings lost), matching the master-down interval. When the link returned, the two masters converged on the higher priority: `now BACKUP, got higher priority 200 from 169.254.200.2`. So after a split, priority wins whatever `preemption-mode` says.
+- **IPv6 alongside** (`vrid=2 v3-protocol=ipv6`, `2001:db8:70:200::1/64 advertise=no`, no own global IPv6): both groups master on A and backup on B, IPv6 adverts from A's link-local, virtual MAC `00:00:5e:00:02:02`; v4 and v6 pings and a link-cut failover (16 lost each) behaved the same. B has no IPv6 route for the /64 while backup.
+
+Lab notes:
+- **VLAN directly on a virtio ethernet doesn't receive unicast to the VRRP MAC** (the master's ARP for the client stayed `incomplete` although the client answered to `00:00:5e:00:01:01`). Moving `vlan200` onto a `vlan-filtering` bridge with `ether2` as a tagged port, as the cores are built, fixed it. Probably the virtio MAC filter; not expected on CCR, but use the bridge.
+- **`/ip address set address=` keeps the old `network`**: after changing `198.51.100.2/32` to `169.254.200.2/32` the route stayed `198.51.100.2/32`. Remove and add instead (driver: treat an address change as replace).
+- Changing either router's addresses restarts its VRRP (BACKUP, then master down timer), so changes cause a short failover.
+- One unexplained transient: right after moving `vlan200` onto the bridge on both CHRs, B was master alongside A for about 20 s. Not reproduced in two later split/heal tests.
+- TCG: three CHRs on 4 host CPUs; adverts arrived at 1.00 s ±0.03, RTTs up to 22 ms. Timings are indicative only; failover on hardware needs its own test.

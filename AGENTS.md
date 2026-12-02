@@ -6,7 +6,7 @@ Guidance for anyone, human or agent, working in this repository.
 
 sharpwire gets config from NetBox to the network. Phase 1 is the MikroTik cores and leafs: public VLANs with VRRP gateways on the two cores. Proxmox VE (SDN, node files, cluster files) comes after that ([`docs/later-proxmox.md`](docs/later-proxmox.md)), and VPC with EVPN and the VyOS gateways is postponed to phase 2. It renders full declarative config, diffs it against live state, and applies human-approved plans with a rollback armed on the target.
 
-**The code still renders the EVPN design.** The rework for VLANs and VRRP is steps 2 and 3 of the [build plan](docs/08-testing-build-plan-risks.md#build-plan).
+**The code renders the VLAN and VRRP design.** The hard guards for it are the rest of step 3 of the [build plan](docs/08-testing-build-plan-risks.md#build-plan).
 
 **The design is in [`docs/`](docs/README.md). Read it before changing behaviour.** Start with the README's "v1 in one table" and "Decisions". Anything in [`docs/later.md`](docs/later.md) or [`docs/later-proxmox.md`](docs/later-proxmox.md) is designed but must not be built yet. If code and the docs disagree, fix whichever is wrong in the same change. The network design ([`docs/network/`](docs/network/public-vlan-vrrp.md)) wins over everything else.
 

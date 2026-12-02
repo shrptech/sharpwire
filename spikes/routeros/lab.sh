@@ -26,6 +26,7 @@ boot)
     -netdev tap,id=n0,ifname=$T0,script=no,downscript=no -device virtio-net-pci,netdev=n0,mac=52:54:00:00:0$MACI:01,romfile= \
     -netdev tap,id=n1,ifname=$T1,script=no,downscript=no -device virtio-net-pci,netdev=n1,mac=52:54:00:00:0$MACI:02,romfile= \
     ${EXTRA_NIC:+-netdev user,id=n2 -device virtio-net-pci,netdev=n2,mac=52:54:00:00:0$MACI:03,romfile=} \
+    ${EXTRA_NIC:+-netdev user,id=n3 -device virtio-net-pci,netdev=n3,mac=52:54:00:00:0$MACI:04,romfile=} \
     -display none -monitor unix:/lab/$N.mon,server,nowait -chardev socket,id=c0,path=/lab/$N.console,server=on,wait=off,logfile=/lab/$N.serial.log -serial chardev:c0
   ;;
 esac

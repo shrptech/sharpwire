@@ -1,39 +1,29 @@
 /interface ethernet
 set [find name=sfp-sfpplus1] l2mtu=9500 mtu=9216 comment=leaf-a-sfp-sfpplus14
 set [find name=sfp-sfpplus2] l2mtu=9500 mtu=9216 comment=leaf-b-sfp-sfpplus14
+set [find name=sfp-sfpplus4] l2mtu=9500 mtu=9216 comment=core-a-sfp-sfpplus4
 /interface bonding
-add name=bond-leafs slaves=sfp-sfpplus1,sfp-sfpplus2 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mtu=9216 comment=sharpwire
+add name=bonding1 slaves=sfp-sfpplus1,sfp-sfpplus2 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mtu=9216 comment="lab-leaf1-leaf2 [sharpwire]"
+/interface bridge
+add name=bridge1 vlan-filtering=yes frame-types=admit-only-vlan-tagged comment="bridge [sharpwire]"
+/interface bridge port
+add bridge=bridge1 interface=bonding1 frame-types=admit-only-vlan-tagged comment="lab-leaf1-leaf2 [sharpwire]"
+/interface bridge vlan
+add bridge=bridge1 vlan-ids=1-4094 tagged=bridge1,bonding1 comment="bridge [sharpwire]"
 /interface vlan
-add name=vlan10 interface=bond-leafs vlan-id=10 mtu=1500 comment=sharpwire
-add name=vlan102 interface=bond-leafs vlan-id=102 mtu=9216 comment=sharpwire
-add name=vlan300 interface=bond-leafs vlan-id=300 mtu=9216 comment=sharpwire
+add name=vlan10 interface=bridge1 vlan-id=10 mtu=1500 comment="lab-infra-mgmt [sharpwire]"
+add name=vlan200 interface=bridge1 vlan-id=200 mtu=1500 comment="lab-public-200 [sharpwire]"
+add name=vlan4000 interface=bridge1 vlan-id=4000 mtu=9216 comment="lab-infra-link-core-a-core-b [sharpwire]"
+/interface vrrp
+add name=vrrp10-v6 interface=vlan10 vrid=10 version=3 v3-protocol=ipv6 priority=100 interval=1s preemption-mode=no comment="vlan10-lab-infra-mgmt-v6 [sharpwire]"
+add name=vrrp200-v4 interface=vlan200 vrid=1 version=3 v3-protocol=ipv4 priority=100 interval=1s preemption-mode=no comment="vlan200-lab-public-200-v4 [sharpwire]"
+add name=vrrp200-v6 interface=vlan200 vrid=2 version=3 v3-protocol=ipv6 priority=100 interval=1s preemption-mode=no comment="vlan200-lab-public-200-v6 [sharpwire]"
 /ipv6 address
-add address=2001:db8:100::3/64 interface=vlan10 advertise=no comment=sharpwire
-add address=2001:db8:102::1/64 interface=vlan102 advertise=no comment=sharpwire
-add address=2001:db8:250::2/64 interface=vlan300 advertise=no comment=sharpwire
+add address=2001:db8:ff::2/128 interface=lo advertise=no comment="core-b-loopback [sharpwire]"
+add address=2001:db8:10:1::1/127 interface=sfp-sfpplus4 advertise=no comment="lab-infra-link-core-a-core-b-direct [sharpwire]"
+add address=2001:db8:10::1/127 interface=vlan4000 advertise=no comment="lab-infra-link-core-a-core-b [sharpwire]"
+add address=2001:db8:100::1/64 interface=vrrp10-v6 advertise=no comment="vlan10-lab-infra-mgmt-v6 [sharpwire]"
+add address=2001:db8:70:200::1/64 interface=vrrp200-v6 advertise=no comment="vlan200-lab-public-200-v6 [sharpwire]"
 /ip address
-add address=10.250.0.2/24 interface=vlan300 comment=sharpwire
-/routing bgp instance
-add name=core as=4200000002 router-id=10.255.255.2 comment=sharpwire
-/routing bfd configuration
-add interfaces=vlan102,vlan300 min-rx=300ms min-tx=300ms multiplier=3 comment=sharpwire
-/routing filter rule
-add chain=ul-in-pve1 rule="if (dst == 2001:db8:ffff::11/128) { accept }" comment=sharpwire:ul-in-pve1:accept-loopback
-add chain=ul-in-pve1 rule=reject comment=sharpwire:ul-in-pve1:reject
-add chain=ul-in-pve2 rule="if (dst == 2001:db8:ffff::12/128) { accept }" comment=sharpwire:ul-in-pve2:accept-loopback
-add chain=ul-in-pve2 rule=reject comment=sharpwire:ul-in-pve2:reject
-add chain=ul-in-pve3 rule="if (dst == 2001:db8:ffff::13/128) { accept }" comment=sharpwire:ul-in-pve3:accept-loopback
-add chain=ul-in-pve3 rule=reject comment=sharpwire:ul-in-pve3:reject
-add chain=ul-out rule="if (dst in 2001:db8:ffff::/64 && dst-len == 128) { accept }" comment=sharpwire:ul-out:accept-vteps
-add chain=ul-out rule=reject comment=sharpwire:ul-out:reject
-add chain=pub-in rule="if (dst in 198.51.100.0/24 && dst-len in 24-28) { accept }" comment=sharpwire:pub-in:accept-198.51.100.0/24
-add chain=pub-in rule="if (dst in 2001:db8:70::/48 && dst-len in 48-64) { accept }" comment=sharpwire:pub-in:accept-2001:db8:70::/48
-add chain=pub-in rule=reject comment=sharpwire:pub-in:reject
-add chain=default-out rule="if (dst == 0.0.0.0/0 || dst == ::/0) { accept }" comment=sharpwire:default-out:accept-defaults
-add chain=default-out rule=reject comment=sharpwire:default-out:reject
-/routing bgp connection
-add name=ul-pve1 instance=core afi=ipv6 local.role=ebgp local.address=2001:db8:102::1 remote.address=2001:db8:102::11 remote.as=4200000011 use-bfd=yes nexthop-choice=propagate input.filter=ul-in-pve1 output.filter-chain=ul-out comment=sharpwire
-add name=ul-pve2 instance=core afi=ipv6 local.role=ebgp local.address=2001:db8:102::1 remote.address=2001:db8:102::12 remote.as=4200000012 use-bfd=yes nexthop-choice=propagate input.filter=ul-in-pve2 output.filter-chain=ul-out comment=sharpwire
-add name=ul-pve3 instance=core afi=ipv6 local.role=ebgp local.address=2001:db8:102::1 remote.address=2001:db8:102::13 remote.as=4200000013 use-bfd=yes nexthop-choice=propagate input.filter=ul-in-pve3 output.filter-chain=ul-out comment=sharpwire
-add name=pub4 instance=core afi=ip local.role=ebgp local.address=10.250.0.2 remote.address=10.250.0.0/24 remote.as=4200000100 use-bfd=yes input.filter=pub-in output.filter-chain=default-out output.default-originate=always comment=sharpwire
-add name=pub6 instance=core afi=ipv6 local.role=ebgp local.address=2001:db8:250::2 remote.address=2001:db8:250::/64 remote.as=4200000100 use-bfd=yes input.filter=pub-in output.filter-chain=default-out output.default-originate=always comment=sharpwire
+add address=169.254.100.2/32 interface=vlan200 comment="lab-public-200 [sharpwire]"
+add address=198.51.100.1/26 interface=vrrp200-v4 comment="vlan200-lab-public-200-v4 [sharpwire]"

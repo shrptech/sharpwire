@@ -27,7 +27,7 @@ The examples use documentation prefixes. Items marked **(verify)** come from doc
 | Core link | direct cable, plus VLAN 4000 over the leafs | iBGP. VLAN 4000 is the backup path, L2 only on the leafs |
 | VRRP priority | core A 200, core B 100 | |
 
-Each IPv4 subnet spends three addresses on the gateway pair, so prefer few larger subnets over many small ones. VLANs 101, 102 and 310 are reserved for phase 2.
+Each subnet spends one address on the gateway: the cores' own IPv4 addresses are link-local. VLANs 101, 102 and 310 are reserved for phase 2.
 
 ## Step 1: Leafs
 
@@ -107,19 +107,21 @@ add address=2001:db8:ff::1/128      interface=lo         advertise=no
 add address=2001:db8:100::1/64      interface=vrrp10-v6  advertise=no
 add address=2001:db8:70:200::1/64   interface=vrrp200-v6 advertise=no
 /ip address
-add address=198.51.100.1/32 interface=vrrp200-v4
+add address=169.254.100.1/32 interface=vlan200
+add address=198.51.100.1/26 interface=vrrp200-v4
 ```
 
-Core B has loopback `::2` and `priority=100`. The virtual addresses are the same on both.
+Core B has loopback `::2`, `169.254.100.2/32` on VLAN 200 and `priority=100`. The virtual addresses are the same on both.
 
 - **VLANs sit on a bridge over the bond,** which L3 hardware offload needs (CCR2116, on and in use).
 - **Each core has a loopback** on `lo`, a /128 shared over iBGP. It's the core's management address: it doesn't depend on one link.
-- **One VRRP interface per VLAN and family.** Verified on CCR2116 with RouterOS 7.25.2 for IPv6: a /64 virtual address, and no address of the core's own on the VLAN (advertisements use link-local). IPv4 is untested **(verify)**, including whether it needs an address on the VLAN interface.
+- **One VRRP interface per VLAN and family.** Verified on CCR2116 with RouterOS 7.25.2 for IPv6: a /64 virtual address, and no address of the core's own on the VLAN (advertisements use link-local).
+- **IPv4 VRRP needs an address of the core's own on the VLAN interface** (a CHR pair on 7.25.1, Dec 2, 2026). Without one, the VRRP interface is invalid (`No IPv4 address!`), nothing is advertised and there's no master. A link-local /32 is enough: advertisements come from it, and the backup still has no route onto the VLAN. **The virtual address carries the subnet's mask:** with a /32 the master has no route onto the VLAN either.
 - **Mgmt and the public VLANs have only the virtual address** (public VLANs decided Dec 2, 2026). **Never give a core its own address on a VLAN behind a stateful filter,** for two reasons:
   - the backup would have a connected route, deliver replies that arrive at it straight onto the VLAN, and drop them, because its connection tracking never saw the request. With only the VRRP address, a backup has no connected route and hands the traffic to the master;
   - a connected route on a VLAN interface can be hardware-offloaded, and offloaded traffic skips the firewall. The route on the VRRP interface isn't offloaded, and the forward filter was shown to drop outside traffic to mgmt with offload on.
 - **No preemption** (decided again Dec 2, 2026). The first deployed cores still run with preemption on, and get `preemption-mode=no` as a planned change.
-- **Public traffic goes through the master's CPU** as a result: it isn't offloaded, and the stateful filter sees both directions. Whether the CPU is enough is [open](#open-questions). IPv4 VRRP without an address of the core's own is being tested **(verify)**.
+- **Public traffic goes through the master's CPU** as a result: it isn't offloaded, and the stateful filter sees both directions. Whether the CPU is enough is [open](#open-questions).
 
 Done by hand on the cores, outside what sharpwire renders (BGP until [build step 6](../08-testing-build-plan-risks.md#build-plan)):
 
@@ -240,6 +242,7 @@ sharpstack owns the per-VM firewall, so this protection is part of its contract 
 | A bond member or a leaf | LACP and MLAG carry on | About 3 s at worst |
 | The VRRP master | The other core takes every gateway | About 3.6 s (three 1 s intervals plus skew), against under 1 s with BFD in the EVPN design |
 | A core comes back | Nothing moves | None |
+| The cores lose each other but both stay up (a silent split) | Both become master | When they hear each other again the higher priority wins, preemption or not |
 | The master's upstream | Traffic goes over iBGP to the other core | BGP |
 | A core's bond to the leafs | The other core takes the gateways. Inbound traffic crosses the direct core link | VRRP and BGP |
 | A node | HA restarts its VMs elsewhere, on the same VLANs | HA |

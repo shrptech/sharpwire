@@ -7,8 +7,9 @@ VLANs and prefixes only the active ones. NetBox caps every list at MAX_PAGE_SIZE
 The lists are separate requests, so an edit in NetBox while they're read can land between them. A plan's stale check
 (docs/03-pipeline-and-validation.md) catches that.
 
-The token needs view permission on: devices, interfaces, device roles, platforms, cables, VLANs, prefixes,
-IP addresses, ASNs, IPAM roles and tags, and on the changelog (core object changes), for the position a plan records.
+The token needs view permission on: devices, interfaces, device roles, platforms, cables, VLANs, VLAN groups,
+prefixes, IP addresses, FHRP groups and their assignments, IPAM roles and tags, and on the changelog (core object
+changes), for the position a plan records.
 Without it, NetBox hides objects instead of failing, and the build reports them as missing.
 """
 
@@ -22,9 +23,8 @@ logger = logging.getLogger(__name__)
 
 TAG = "sharpwire-managed"
 DEVICE_ROLES = ("core", "leaf", "pve-node")
-VLAN_ROLES = ("mgmt", "underlay", "public-handoff")
-VLAN_PREFIX_ROLES = ("underlay", "public-handoff")
-PREFIX_ROLES = ("vtep", "public")
+VLAN_ROLES = ("mgmt", "core-link", "public")
+PREFIX_ROLES = ("loopback", "public")
 
 
 def _strings(values: tuple[str, ...]) -> str:
@@ -43,6 +43,7 @@ LIST_QUERIES = {
     role {{ slug }}
     platform {{ slug }}
     custom_fields
+    primary_ip6 {{ address }}
     interfaces {{
       name
       description
@@ -52,9 +53,10 @@ LIST_QUERIES = {
       custom_fields
       lag {{ name }}
       parent {{ name }}
+      bridge {{ name }}
       untagged_vlan {{ id vid }}
       tagged_vlans {{ id vid }}
-      ip_addresses {{ address status }}
+      ip_addresses {{ address status role }}
       connected_endpoints {{ ... on InterfaceType {{ name device {{ name }} }} }}
     }}
   }}""",
@@ -64,10 +66,17 @@ LIST_QUERIES = {
     vid
     name
     role {{ slug }}
+    group {{ id }}
+  }}""",
+    "vlan_group_list": f"""
+  vlan_group_list(filters: {{{_TAGGED}}}, {{page}}) {{
+    id
+    name
+    vid_ranges
   }}""",
     "vlan_prefixes": f"""
   vlan_prefixes: prefix_list(
-    filters: {{vlan: {{role: {{slug: {{in_list: {_strings(VLAN_PREFIX_ROLES)}}}}}}}, {_ACTIVE}, {_TAGGED}}}, {{page}}
+    filters: {{vlan: {{role: {{slug: {{in_list: {_strings(VLAN_ROLES)}}}}}}}, {_ACTIVE}, {_TAGGED}}}, {{page}}
   ) {{
     prefix
     vlan {{ id vid }}
@@ -78,13 +87,20 @@ LIST_QUERIES = {
   ) {{
     prefix
     role {{ slug }}
-    custom_fields
   }}""",
-    "asn_list": f"""
-  asn_list(filters: {{{_TAGGED}}}, {{page}}) {{
+    "fhrp_group_list": f"""
+  fhrp_group_list(filters: {{{_TAGGED}}}, {{page}}) {{
     id
-    asn
-    tags {{ slug }}
+    name
+    protocol
+    group_id
+    ip_addresses {{ address status }}
+  }}""",
+    "fhrp_assignments": f"""
+  fhrp_assignments: fhrp_group_assignment_list(filters: {{group: {{{_TAGGED}}}}}, {{page}}) {{
+    priority
+    group {{ id }}
+    interface {{ ... on InterfaceType {{ name device {{ name }} untagged_vlan {{ id vid }} }} }}
   }}""",
 }
 

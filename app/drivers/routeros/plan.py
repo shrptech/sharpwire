@@ -29,13 +29,13 @@ from app.schemas.plan import Op, PlanDraft, PlanWarning
 CORE_MENUS = (
     "interface/ethernet",
     "interface/bonding",
+    "interface/bridge",
+    "interface/bridge/port",
+    "interface/bridge/vlan",
     "interface/vlan",
+    "interface/vrrp",
     "ipv6/address",
     "ip/address",
-    "routing/bgp/instance",
-    "routing/bfd/configuration",
-    "routing/filter/rule",
-    "routing/bgp/connection",
 )
 LEAF_MENUS = (
     "interface/ethernet",
@@ -244,14 +244,10 @@ def _draft(
 
 def plan_core(network: Network, core: Core, live: LiveState) -> PlanDraft:
     vlan_id = network.fabric.mgmt_vlan_id
-    mgmt = core.vlan_interface(vlan_id).name
-    draft, ops = _draft(core.name, render_core(network, core), live, CORE_MENUS, mgmt, vlan_id)
-    warnings = list(draft.warnings)
-    if any(op.path == "routing/bgp/instance" and not _adoption_only(op) for op in ops):
-        warnings.append(
-            PlanWarning(code="core_bgp_instance", message=f"{core.name}: the BGP instance changes (ASN or router-id).")
-        )
-    return draft.model_copy(update={"warnings": tuple(warnings)})
+    mgmt = core.vlan_interface(vlan_id)
+    assert mgmt is not None  # The model's validation requires it.
+    draft, _ = _draft(core.name, render_core(network, core), live, CORE_MENUS, mgmt.name, vlan_id)
+    return draft
 
 
 def plan_leaf(network: Network, leaf: Leaf, live: LiveState) -> PlanDraft:

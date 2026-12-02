@@ -1,33 +1,28 @@
 """Render the desired RouterOS state for cores and leafs from the intent model.
 
-Values (names, MTUs, VLANs, addresses, ASNs) come from the intent, which comes from NetBox. The fixed shapes below
-are the named rules listed in docs/02-intent-model.md ("Rules"); change one there and here together.
+Values (names, MTUs, VLANs, addresses, priorities) come from the intent, which comes from NetBox. The fixed shapes
+below are the named rules listed in docs/02-intent-model.md ("Rules"); change one there and here together.
 
-v1 scope (docs/04-drivers.md): sharpwire owns exactly the rows rendered here. Upstream ISP sessions, VRRP, the
-firewall and system services are hand-configured in v1 and never touched.
+v1 scope (docs/04-drivers.md): sharpwire owns exactly the rows rendered here. Upstream and core-to-core BGP (until
+build step 6), the firewall and system services are hand-configured and never touched.
 """
 
-from ipaddress import IPv4Interface, IPv6Interface
+from ipaddress import IPv6Interface
 
-from app.drivers.routeros.resources import Resource, baseline, item, ordered
-from app.intent.models import Core, Lag, Leaf, Network, Port, PublicRange, VlanInterface
+from app.drivers.routeros.resources import Resource, baseline, item
+from app.intent.models import Address, Core, Gateway, GatewayMember, Lag, Leaf, Network, Port, VlanInterface
 
 # Named rules (docs/02-intent-model.md, "Rules").
 LACP = (("mode", "802.3ad"), ("lacp-rate", "1sec"))
 BOND_HASH = ("transmit-hash-policy", "layer-3-and-4")
-BGP_INSTANCE = "core"
-# BFD: FRR's defaults on the nodes (EVPN doc Step 4c), mirrored on the cores.
-BFD = (("min-rx", "300ms"), ("min-tx", "300ms"), ("multiplier", "3"))
-LEAF_FRAME_TYPES = ("frame-types", "admit-only-vlan-tagged")
-UL_OUT, PUB_IN, DEFAULT_OUT = "ul-out", "pub-in", "default-out"
+TAGGED_ONLY = ("frame-types", "admit-only-vlan-tagged")
+CORE_BRIDGE_VLANS = "1-4094"
+VRRP = (("version", "3"), ("interval", "1s"), ("preemption-mode", "no"))
 
 
-def underlay_in_chain(node_name: str) -> str:
-    return f"ul-in-{node_name}"
-
-
-def underlay_connection_name(node_name: str) -> str:
-    return f"ul-{node_name}"
+def vrrp_name(gateway: Gateway) -> str:
+    """Rule: `vrrp<vid>-v4` or `vrrp<vid>-v6`, by the family of the group's virtual address."""
+    return f"vrrp{gateway.vlan_id}-v{gateway.version}"
 
 
 def port_comment(p: Port) -> str:
@@ -70,108 +65,83 @@ def _vlan_interface(iface: VlanInterface, parent: str) -> Resource:
     return item("interface/vlan", *fields, text=iface.description)
 
 
-def _addresses(ifaces: list[VlanInterface]) -> list[Resource]:
+def _address(address: Address, interface: str, text: str) -> Resource:
     key = ("address", "interface")
-    v6 = [
-        item(
-            "ipv6/address", ("address", str(a)), ("interface", i.name), ("advertise", "no"), key=key, text=i.description
+    if isinstance(address, IPv6Interface):
+        return item(
+            "ipv6/address", ("address", str(address)), ("interface", interface), ("advertise", "no"), key=key, text=text
         )
-        for i in ifaces
-        for a in i.addresses
-        if isinstance(a, IPv6Interface)
-    ]
-    v4 = [
-        item("ip/address", ("address", str(a)), ("interface", i.name), key=key, text=i.description)
-        for i in ifaces
-        for a in i.addresses
-        if isinstance(a, IPv4Interface)
-    ]
-    return v6 + v4
+    return item("ip/address", ("address", str(address)), ("interface", interface), key=key, text=text)
 
 
-def _range_rule(r: PublicRange) -> tuple[str, str]:
-    lengths = f"{r.prefix.prefixlen}-{r.max_len}"
-    return (f"accept-{r.prefix}", f"if (dst in {r.prefix} && dst-len in {lengths}) {{ accept }}")
+def _addresses(ifaces: list[VlanInterface]) -> list[Resource]:
+    return [_address(a, i.name, i.description) for i in ifaces for a in i.addresses]
 
 
-def _chain(chain: str, rules: list[tuple[str, str]]) -> list[Resource]:
-    """Rules as (name, rule text), in evaluation order. The name becomes part of the rule's comment."""
-    return [ordered("routing/filter/rule", chain, name, i, ("rule", rule)) for i, (name, rule) in enumerate(rules)]
-
-
-REJECT = ("reject", "reject")
+def _vrrp(gateway: Gateway, member: GatewayMember) -> Resource:
+    return item(
+        "interface/vrrp",
+        ("name", vrrp_name(gateway)),
+        ("interface", member.interface),
+        ("vrid", str(gateway.vrid)),
+        *VRRP[:1],
+        ("v3-protocol", f"ipv{gateway.version}"),
+        ("priority", str(member.priority)),
+        *VRRP[1:],
+        text=gateway.name,
+    )
 
 
 def render_core(network: Network, core: Core) -> list[Resource]:
-    f = network.fabric
-    handoff = f.handoff
     ifaces = sorted(core.vlan_interfaces, key=lambda v: v.vlan_id)
-    underlay = core.underlay_interface(f)
-    pub = core.vlan_interface(handoff.vlan_id)
-    ul_address, pub4, pub6 = underlay.address(6), pub.address(4), pub.address(6)
-    assert ul_address is not None and pub4 is not None and pub6 is not None
+    gateways = network.gateways_on(core)
 
-    out = _ports(core.lag.members)
+    out = _ports((*core.lag.members, core.direct.port))
     out.append(_bond(core.lag))
-    out += [_vlan_interface(i, core.lag.name) for i in ifaces]
-    out += _addresses(ifaces)
-
+    # Rule: the core bridge filters VLANs and admits tagged frames only; the bond is its only port, and one bridge
+    # VLAN row carries every VLAN, tagged on the bridge and the bond.
     out.append(
-        item("routing/bgp/instance", ("name", BGP_INSTANCE), ("as", str(core.asn)), ("router-id", str(core.router_id)))
+        item(
+            "interface/bridge",
+            ("name", core.bridge),
+            ("vlan-filtering", "yes"),
+            TAGGED_ONLY,
+            text=core.bridge_description,
+        )
     )
-    # Rule: BFD covers every interface with BFD-enabled sessions (RouterOS won't bring BGP up without it).
     out.append(
-        item("routing/bfd/configuration", ("interfaces", f"{underlay.name},{pub.name}"), *BFD, key=("interfaces",))
+        item(
+            "interface/bridge/port",
+            ("bridge", core.bridge),
+            ("interface", core.lag.name),
+            TAGGED_ONLY,
+            key=("bridge", "interface"),
+            text=core.lag.description,
+        )
     )
-
-    for node in network.nodes:
-        accept_own = ("accept-loopback", f"if (dst == {node.loopback}) {{ accept }}")
-        out += _chain(underlay_in_chain(node.name), [accept_own, REJECT])
-    out += _chain(UL_OUT, [("accept-vteps", f"if (dst in {f.vtep_prefix} && dst-len == 128) {{ accept }}"), REJECT])
-    out += _chain(PUB_IN, [*(_range_rule(r) for r in handoff.public_ranges), REJECT])
-    out += _chain(DEFAULT_OUT, [("accept-defaults", "if (dst == 0.0.0.0/0 || dst == ::/0) { accept }"), REJECT])
-
-    for node in network.nodes:
-        out.append(
-            item(
-                "routing/bgp/connection",
-                ("name", underlay_connection_name(node.name)),
-                ("instance", BGP_INSTANCE),
-                ("afi", "ipv6"),
-                ("local.role", "ebgp"),
-                ("local.address", str(ul_address.ip)),
-                ("remote.address", str(node.address_on(underlay.vlan_id))),
-                ("remote.as", str(node.asn)),
-                ("use-bfd", "yes"),
-                # propagate, not default: with default, RouterOS 7.25 sends itself as the next hop and node-to-node
-                # traffic hairpins through the core (EVPN doc Step 4b; spikes/routeros/FINDINGS.md, Q6).
-                ("nexthop-choice", "propagate"),
-                ("input.filter", underlay_in_chain(node.name)),
-                ("output.filter-chain", UL_OUT),
-            )
+    out.append(
+        item(
+            "interface/bridge/vlan",
+            ("bridge", core.bridge),
+            ("vlan-ids", CORE_BRIDGE_VLANS),
+            ("tagged", f"{core.bridge},{core.lag.name}"),
+            key=("bridge", "vlan-ids"),
+            text=core.bridge_description,
         )
+    )
+    out += [_vlan_interface(i, core.bridge) for i in ifaces]
+    out += [_vrrp(g, m) for g, m in gateways]
 
-    # One listening connection per family covers every node: the remote address is the whole handoff prefix.
-    for name, afi, local, remote in (
-        ("pub4", "ip", pub4.ip, handoff.prefix4),
-        ("pub6", "ipv6", pub6.ip, handoff.prefix6),
-    ):
-        out.append(
-            item(
-                "routing/bgp/connection",
-                ("name", name),
-                ("instance", BGP_INSTANCE),
-                ("afi", afi),
-                ("local.role", "ebgp"),
-                ("local.address", str(local)),
-                ("remote.address", str(remote)),
-                ("remote.as", str(handoff.asn)),
-                ("use-bfd", "yes"),
-                ("input.filter", PUB_IN),
-                ("output.filter-chain", DEFAULT_OUT),
-                ("output.default-originate", "always"),
-            )
-        )
+    lo = core.loopback
+    addresses = [
+        _address(lo.address, lo.interface, lo.description),
+        *(_address(a, core.direct.port.name, core.direct.description) for a in core.direct.addresses),
+        *_addresses(ifaces),
+        # Rule: the virtual address carries the subnet's mask, so the master has the route onto the VLAN.
+        *(_address(g.virtual, vrrp_name(g), g.name) for g, _ in gateways),
+    ]
+    # IPv6 first, as the network doc lists them.
+    out += [r for r in addresses if r.path == "ipv6/address"] + [r for r in addresses if r.path == "ip/address"]
     return out
 
 
@@ -197,7 +167,7 @@ def render_leaf(network: Network, leaf: Leaf) -> list[Resource]:
             "interface/bridge/port",
             ("bridge", leaf.bridge),
             ("interface", leaf.peer_link.name),
-            LEAF_FRAME_TYPES,
+            TAGGED_ONLY,
             key=port_key,
             text=leaf.peer_link.description,
         )
@@ -209,7 +179,7 @@ def render_leaf(network: Network, leaf: Leaf) -> list[Resource]:
                 "interface/bridge/port",
                 ("bridge", leaf.bridge),
                 ("interface", bond.name),
-                LEAF_FRAME_TYPES,
+                TAGGED_ONLY,
                 key=port_key,
                 text=bond.description,
             )
@@ -231,6 +201,19 @@ def render_leaf(network: Network, leaf: Leaf) -> list[Resource]:
                 text=network.fabric.vlan_name(vlan_id),
             )
         )
+
+    # Rule: the whole public range is one row, tagged on the peer-link and every bond.
+    group = network.fabric.public_group
+    out.append(
+        item(
+            "interface/bridge/vlan",
+            ("bridge", leaf.bridge),
+            ("vlan-ids", f"{group.first}-{group.last}"),
+            ("tagged", ",".join(lag.name for lag in lags)),
+            key=("bridge", "vlan-ids"),
+            text=group.name,
+        )
+    )
 
     out.append(_vlan_interface(leaf.mgmt, leaf.bridge))
     out += _addresses([leaf.mgmt])

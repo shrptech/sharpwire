@@ -54,7 +54,7 @@ The single record of decisions. Other docs link here rather than restate them.
 | Goal of phase 1 | Config from NetBox to the MikroTik devices (Dec 1, 2026) |
 | Public network | Plain VLANs over the leafs, with VRRP on the two cores. VPC, VRFs and EVPN are postponed to phase 2 (Dec 1, 2026) |
 | VM attachment | A Proxmox SDN zone of type `vlan`, one VNet per VLAN, so a guest can't choose its tag |
-| VRRP | Version 3, rendered from NetBox FHRP groups (one per address family), for the public VLANs and the mgmt gateway. No preemption. The mgmt hard guard covers it |
+| VRRP | Version 3, rendered from NetBox FHRP groups (one per address family), for the public VLANs and the mgmt gateway. No preemption. IPv4 needs a link-local /32 of the core's own on the VLAN (Dec 2, 2026). The mgmt hard guard covers it |
 | Public VLANs | One NetBox VLAN group, 200–299, whose range the leafs carry as one row |
 | Core link | Two iBGP sessions with equal preference: one over a direct cable, one over a VLAN across the leafs (L2 only there). `local.address` pinned on every connection |
 | Core addresses | A loopback per core, the management address. Only the virtual address on mgmt and on every public VLAN: public traffic goes through the master's CPU, stateful filtering works (Dec 2, 2026) |

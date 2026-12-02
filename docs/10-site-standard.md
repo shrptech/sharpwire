@@ -67,6 +67,7 @@ Physical port comments come from NetBox cabling, so a cable change renames them.
 
 - **Mgmt is IPv6-only.** Routers have only the VRRP virtual address on it and on every public VLAN, as the subnet's prefix length: never an address of their own on a VLAN behind a stateful filter ([why](network/public-vlan-vrrp.md#step-2-cores)). Switches and hosts have their own.
 - **Each router has a loopback,** a /128 on `lo` from `<site>-infra-loopbacks`, inside the linknets container. It is the router's management address and its NetBox primary IPv6.
+- **IPv4 VRRP needs a router address of its own on the VLAN:** a link-local `169.254.<vid − 100>.<n>/32` for router `n` (VLAN 200: `169.254.100.1`), in NetBox like any address.
 - **Links:** a /127 out of a /64 reserved per link, including a link over a VLAN. The lower address goes to the device named first in the link's name.
 - **Host mgmt addresses** are `::1<nn>` for node `nn` (`::101`); switches `::2<n>`. Planned hosts get theirs `reserved` in NetBox until they're online.
 - **Every network routed to a site is blackholed on the router that announces or owns it**, so traffic to unused addresses stops there instead of looping.

@@ -23,11 +23,11 @@ The goal of phase 1 is getting config from NetBox to the MikroTik devices. Drift
 **Done**, for the EVPN design, and kept: the NetBox plugin, the intent builder, the RouterOS render, diff, plan and REST fetch, and targets, plans, alerts, the job queue, reconcile and the JSON API. The node helper (`node/`) is done too, and waits for [Proxmox targets](later-proxmox.md).
 
 1. **Spikes:**
-   - on a CHR pair: IPv4 VRRP (and whether it needs an address on the VLAN interface), the REST defaults, and failover without preemption. `mlag-peer-port` is done on a CHR. **Done on hardware** for IPv6: a backup that takes no traffic, and the firewall on the VRRP route with L3 offload on;
+   - on a CHR pair: the REST defaults. **Done:** IPv4 VRRP (it needs a link-local /32 of the core's own) and failover without preemption, and `mlag-peer-port`. **Done on hardware** for IPv6: a backup that takes no traffic, and the firewall on the VRRP route with L3 offload on;
    - on hardware: REST with MLAG, the range bridge VLAN row, the protocol 112 filter, STP edge settings, `l2mtu`;
    - on a PVE node: that the VLAN zone keeps VMs off VLAN 10, which `vmbr0` carries for mgmt.
-2. **Intent rework:** public VLANs, one FHRP group per family, the VLAN group, the core bridge, the core loopbacks and both core links in the model, builder, GraphQL query, validation, provisioning and seed; the underlay, handoff, node ASNs and node loopbacks out. Re-capture the NetBox snapshot.
-3. **RouterOS rework:** render the core bridge, VRRP, the loopback and the range row, drop the BGP, BFD and filter rows, extend the mgmt hard guard to VRRP, the loopback and the core links, let it accept a bond added to the leafs' mgmt VLAN row, and add the in-use guard. Re-capture the CHR.
+2. **Intent rework (done):** public VLANs, one FHRP group per family, the VLAN group, the core bridge, the core loopbacks and both core links in the model, builder, GraphQL query, validation, provisioning and seed; the underlay, handoff, node ASNs and node loopbacks out. Re-capture the NetBox snapshot.
+3. **RouterOS rework:** render the core bridge, VRRP, the loopback, the core links and the range row, and drop the BGP, BFD and filter rows (done, CHR re-captured). Then extend the mgmt hard guard to VRRP, the loopback and the core links, let it accept a node's bond added to or removed from a leaf, and add the in-use guard.
 4. **Cross-target validation**, run continuously against live state.
 5. **Core apply:** the UI with approvals, login, the stale check, armed rollback, serial rollout.
 6. **BGP from NetBox:** upstream and core-to-core sessions with their filters, read from `netbox_bgp`, once core apply is proven ([later](later.md#core-intent-beyond-v1)). Until then they're by hand.

@@ -40,8 +40,9 @@ from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).parent
-# The CHR has virtio NICs: ether1 is the lab's mgmt, ether2 and ether3 stand in for the core's two SFP+ ports.
-PORTS = {"sfp-sfpplus1": "ether2", "sfp-sfpplus2": "ether3"}
+# The CHR has virtio NICs: ether1 is the lab's mgmt, ether2 and ether3 stand in for the core's bond ports, and ether4
+# for its direct link to the other core (EXTRA_NIC adds ether3 and ether4).
+PORTS = {"sfp-sfpplus1": "ether2", "sfp-sfpplus2": "ether3", "sfp-sfpplus4": "ether4"}
 LAB_HOST = "192.168.88.1"
 
 

@@ -96,10 +96,9 @@ CUSTOM_FIELDS = (
 # (slug, name). ipam.Role is shared by VLANs and prefixes.
 IPAM_ROLES = (
     ("mgmt", "Mgmt"),
-    ("underlay", "Underlay"),
-    ("public-handoff", "Public handoff"),
-    ("vtep", "VTEP"),
+    ("core-link", "Core link"),
     ("public", "Public"),
+    ("loopback", "Loopback"),
 )
 
 # (slug, name, color)
@@ -115,12 +114,8 @@ PLATFORMS = (
     ("proxmox", "Proxmox VE"),
 )
 
-# overlay and public-handoff mark ASNs; sharpwire-managed marks the NetBox objects sharpwire owns.
-TAGS = (
-    ("overlay", "overlay"),
-    ("public-handoff", "public-handoff"),
-    ("sharpwire-managed", "sharpwire-managed"),
-)
+# sharpwire-managed marks the NetBox objects sharpwire owns.
+TAGS = (("sharpwire-managed", "sharpwire-managed"),)
 
 
 def provision(using: str = "default") -> None:

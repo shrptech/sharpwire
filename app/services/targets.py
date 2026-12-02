@@ -1,4 +1,4 @@
-"""Targets, synced from the intent: every RouterOS device in NetBox's fabric (Proxmox targets come in 3d to 3f)."""
+"""Targets, synced from the intent: every RouterOS device in NetBox's fabric (Proxmox targets come later)."""
 
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -13,12 +13,10 @@ from app.models.target import Target
 
 
 def _mgmt(network: Network) -> list[tuple[str, TargetKind, str, bool]]:
-    """(name, kind, mgmt address, managed) per device. The model guarantees each has a mgmt IPv6 address."""
+    """(name, kind, address sharpwire connects to, managed) per device: a core's loopback, a leaf's mgmt address."""
     out: list[tuple[str, TargetKind, str, bool]] = []
     for core in network.cores:
-        address = core.vlan_interface(network.fabric.mgmt_vlan_id).address(6)
-        assert isinstance(address, IPv6Interface)
-        out.append((core.name, "core", str(address.ip), core.managed))
+        out.append((core.name, "core", str(core.loopback.address.ip), core.managed))
     for leaf in network.leafs:
         address = leaf.mgmt.address(6)
         assert isinstance(address, IPv6Interface)

@@ -41,6 +41,8 @@ The NetBox token needs view permission on devices, interfaces, device roles, pla
 | Core VLAN interface (`vlan10`, `vlan200`) | Virtual `dcim.Interface` with the core's bridge as parent, its VLAN as untagged VLAN, `mtu`, and the IP addresses assigned to it, if any. Mgmt has none: only the virtual address |
 | Core bridge | `dcim.Interface` of type bridge; the LAG's `bridge` is set to it |
 | Core loopback | The IPv6 /128 `ipam.IPAddress` with role `loopback` on the virtual interface `lo`, which is the device's primary IPv6 and the address sharpwire connects to |
+| Loopback prefix | The one `ipam.Prefix` with role `loopback` tagged `sharpwire-managed`, which holds the cores' loopbacks |
+| Core IPv4 VRRP source | The link-local /32 `ipam.IPAddress` on the core's VLAN interface, one per core and VLAN with an IPv4 subnet |
 | Addresses | `ipam.IPAddress` assigned to the interface, with its mask |
 | Gateway (mgmt and each public VLAN) | One `ipam.FHRPGroup` **per address family**, with protocol `vrrp3`: its group ID is the VRID and its one IP address the virtual address. The same convention as the existing groups in NetBox |
 | VRRP priority | `ipam.FHRPGroupAssignment` of the group to each core's VLAN interface: its priority |
@@ -62,7 +64,8 @@ Fixed shapes and constants in code. Each has one home in code, named after the r
 | Core bridge | `vlan-filtering=yes`, tagged frames only; the bond is its only port; one bridge VLAN row for `1-4094`, tagged on the bridge and the bond |
 | VLAN interfaces | on the core bridge, for mgmt, the core link and each public VLAN |
 | VRRP | one interface per FHRP group and core: `vrrp<vid>-v4` or `vrrp<vid>-v6`, by the family of the group's virtual address, on the core's VLAN interface, `version=3`, `v3-protocol` of the family, VRID and priority from NetBox, `interval=1s`, `preemption-mode=no` |
-| Virtual addresses | on the VRRP interface; IPv6 with the mask NetBox has and `advertise=no`. IPv4 as a /32 until the spike says otherwise |
+| Virtual addresses | on the VRRP interface, with the subnet's mask NetBox has (without it the master has no route onto the VLAN); IPv6 with `advertise=no` |
+| IPv4 VRRP source | a core's own address on a VLAN with an IPv4 gateway is a link-local /32, in `169.254.0.0/16`: RouterOS 7.25 won't run IPv4 VRRP without an address of its own, and a /32 gives the backup no route onto the VLAN ([spike](../spikes/routeros/FINDINGS.md)) |
 | BGP connections | `local.address` is always rendered (once BGP comes from NetBox) |
 | Ownership marker | `comment="<text> [sharpwire]"` on every row sharpwire adds, or `comment=sharpwire` when NetBox has no text. The text is the interface's NetBox description (a bridge port's is its bond's, an address's its interface's), and for a bridge VLAN the VLAN's name. Physical ports aren't marked |
 | Port comments | `<device>-<interface>` at the far end of the port's cable in NetBox (through patch panels). Without exactly one interface at the far end, the port's NetBox description, or empty: a cable removed in NetBox clears the comment. Unmarked, and left out of the stale check's fingerprint |

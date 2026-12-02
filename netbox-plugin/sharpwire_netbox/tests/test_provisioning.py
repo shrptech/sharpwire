@@ -41,7 +41,7 @@ class ProvisioningTest(TestCase):
 
     def test_recreates_what_was_deleted(self) -> None:
         CustomField.objects.get(name="router_id").delete()
-        Role.objects.get(slug="vtep").delete()
+        Role.objects.get(slug="loopback").delete()
         provisioning.provision()
         self.assert_provisioned()
 
@@ -82,8 +82,8 @@ class ProvisioningTest(TestCase):
         self.assertEqual(len(logs.records), len(provisioning.CUSTOM_FIELDS))
 
     def test_name_taken_by_another_slug_is_logged_not_raised(self) -> None:
-        Role.objects.get(slug="underlay").delete()
-        Role.objects.create(name="Underlay", slug="underlay-old")
+        Role.objects.get(slug="core-link").delete()
+        Role.objects.create(name="Core link", slug="core-link-old")
         with self.assertLogs("sharpwire_netbox.provisioning", "WARNING"):
             provisioning.provision()
-        self.assertFalse(Role.objects.filter(slug="underlay").exists())
+        self.assertFalse(Role.objects.filter(slug="core-link").exists())

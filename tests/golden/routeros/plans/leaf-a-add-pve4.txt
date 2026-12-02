@@ -1,0 +1,5 @@
+~ /interface/ethernet name=sfp-sfpplus4: mtu: 1500 -> 9216, l2mtu: 1584 -> 9500, comment: (default) -> pve4-nic0
++ /interface/bonding name=bonding104 slaves=sfp-sfpplus4 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mlag-id=104 mtu=9216 comment="pve4-bond0 [sharpwire]"
++ /interface/bridge/port bridge=bridge1 interface=bonding104 frame-types=admit-only-vlan-tagged comment="pve4-bond0 [sharpwire]"
+~ /interface/bridge/vlan bridge=bridge1 vlan-ids=10: tagged: bridge1,bonding1,bonding11,bonding12,bonding101,bonding102,bonding103 -> bridge1,bonding1,bonding11,bonding12,bonding101,bonding102,bonding103,bonding104
+~ /interface/bridge/vlan bridge=bridge1 vlan-ids=200-299: tagged: bonding1,bonding11,bonding12,bonding101,bonding102,bonding103 -> bonding1,bonding11,bonding12,bonding101,bonding102,bonding103,bonding104

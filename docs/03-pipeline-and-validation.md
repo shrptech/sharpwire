@@ -37,7 +37,7 @@ These checks are the main reason to drive the whole network from one model. Each
 | Rule | Guards against |
 | --- | --- |
 | Each core has exactly one interface on mgmt and on every public VLAN that has a subnet | A gateway with no backup |
-| No core has an address of its own on mgmt or a public VLAN, only the virtual one ([why](network/public-vlan-vrrp.md#step-2-cores)) | Replies dropped by a stateful filter; mgmt traffic offloaded past the firewall |
+| No core has an address of its own on mgmt or a public VLAN, only the virtual one ([why](network/public-vlan-vrrp.md#step-2-cores)). The exception is the link-local /32 IPv4 VRRP needs, which every core has on each VLAN with an IPv4 subnet | Replies dropped by a stateful filter; mgmt traffic offloaded past the firewall |
 | Each core has one loopback /128, its primary IPv6, inside the loopback prefix | No way to reach one core in particular |
 | Every BGP connection on a core has a `local.address`, on live state, before any plan that adds an address to that core | A session moving to a new source address and dropping |
 | On each of those VLANs, both cores' interfaces are assigned to the same FHRP groups: one per family the VLAN has a subnet in, each with protocol `vrrp3`, a VRID 1–255 and exactly one virtual address. The VLAN's groups for one family never number more than one | Two masters for one gateway, or none |

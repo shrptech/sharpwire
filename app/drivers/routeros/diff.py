@@ -55,6 +55,7 @@ MENUS: Mapping[str, Menu] = {
     "interface/bridge/port": Menu("item", ("bridge", "interface")),
     "interface/bridge/vlan": Menu("item", ("bridge", "vlan-ids")),
     "interface/vlan": Menu("item", ("name",)),
+    "interface/vrrp": Menu("item", ("name",)),
     "ipv6/address": Menu("item", ("address", "interface")),
     "ip/address": Menu("item", ("address", "interface")),
     "routing/bgp/instance": Menu("item", ("name",)),

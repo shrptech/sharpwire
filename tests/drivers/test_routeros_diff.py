@@ -10,11 +10,11 @@ from app.drivers.routeros.diff import MENUS, LiveStateError, simulate, table_ord
 from app.drivers.routeros.fields import FIELDS, Field, normalise
 from app.drivers.routeros.plan import CORE_MENUS, LEAF_MENUS, fingerprint, plan_core, plan_leaf
 from app.drivers.routeros.render import render_core, render_leaf
-from app.drivers.routeros.resources import comment_text, marked, owned
-from app.intent.models import Leaf, Network
+from app.drivers.routeros.resources import Resource, comment_text, item, marked, ordered, owned
+from app.intent.models import Lag, Leaf, Network, Node
 from app.schemas.plan import PlanDraft
 from tests.drivers.routeros_device import device_view, link, row
-from tests.fixtures.example_network import CORES, FABRIC, LEAFS, NODES, example_network, node
+from tests.fixtures.example_network import CORES, FABRIC, LEAFS, NODES, example_network, sfp
 
 GOLDEN = Path(__file__).parent.parent / "golden" / "routeros" / "plans"
 NETWORK = example_network()
@@ -24,9 +24,32 @@ LEAF_A = NETWORK.leafs[0]
 
 def without_pve3() -> Network:
     leafs = tuple(
-        leaf.model_copy(update={"bonds": tuple(b for b in leaf.bonds if b.name != "bond-pve3")}) for leaf in LEAFS
+        leaf.model_copy(update={"bonds": tuple(b for b in leaf.bonds if b.name != "bonding103")}) for leaf in LEAFS
     )
     return Network(fabric=FABRIC, cores=CORES, leafs=leafs, nodes=NODES[:2])
+
+
+def with_pve4() -> Network:
+    def bond(nic: int) -> Lag:
+        return Lag(
+            name="bonding104",
+            members=(sfp(4, "pve4", f"nic{nic}"),),
+            mtu=9216,
+            peer="pve4",
+            mlag_id=104,
+            tagged_vlans=(10,),
+            description="pve4-bond0",
+        )
+
+    leafs = tuple(leaf.model_copy(update={"bonds": (*leaf.bonds, bond(i))}) for i, leaf in enumerate(LEAFS))
+    return Network(fabric=FABRIC, cores=CORES, leafs=leafs, nodes=(*NODES, Node(name="pve4", managed=True)))
+
+
+def leaf_live_with_spare_port() -> dict[str, list[dict[str, str]]]:
+    """leaf-a as rendered, plus the unused port sfp-sfpplus4 a real CRS317 has, at its defaults."""
+    live = leaf_live()
+    live["interface/ethernet"].append({".id": "*E4", "name": "sfp-sfpplus4", "mtu": "1500", "l2mtu": "1584"})
+    return link(live)
 
 
 def core_live(network: Network = NETWORK) -> dict[str, list[dict[str, str]]]:
@@ -41,9 +64,15 @@ def assert_converges(draft: PlanDraft, network: Network, live: dict, *, leaf: bo
     """Applying the plan leaves nothing to do, and applying its inverse after it gives back the original state."""
     menus = LEAF_MENUS if leaf else CORE_MENUS
     desired = render_leaf(network, network.leafs[0]) if leaf else render_core(network, network.core_by_name["core-a"])
-    after = simulate(live, draft.ops, menus)
+    assert_desired_converges(desired, live, draft.ops, draft.inverse_ops, menus)
+
+
+def assert_desired_converges(
+    desired: list[Resource], live: dict, ops: tuple, inverse_ops: tuple, menus: tuple[str, ...]
+) -> None:
+    after = simulate(live, ops, menus)
     assert routeros_diff.diff(desired, after, menus).ops == ()
-    restored = simulate(after, draft.inverse_ops, menus)
+    restored = simulate(after, inverse_ops, menus)
     assert fingerprint(restored, menus) == fingerprint(live, menus)
 
 
@@ -68,17 +97,15 @@ def test_a_leaf_in_sync_has_an_empty_plan(index: int) -> None:
 
 def test_equal_values_written_differently_are_in_sync() -> None:
     live = core_live()
-    row(live, "routing/bfd/configuration", interfaces="vlan101,vlan300").update(
-        {"interfaces": "vlan300,vlan101", "min-rx": "0.3s", "min-tx": "300ms"}
-    )
-    row(live, "routing/bgp/connection", name="ul-pve1")["remote.address"] = "2001:0db8:101:0:0:0:0:11"
-    row(live, "routing/bgp/connection", name="ul-pve2")["use-bfd"] = "yes"
+    row(live, "interface/vrrp", name="vrrp10-v6").update({"interval": "1000ms", "preemption-mode": "no"})
+    row(live, "ipv6/address", interface="vrrp10-v6")["address"] = "2001:0db8:100:0:0:0:0:1/64"
+    row(live, "interface/bridge/vlan", vlan_ids="1-4094")["tagged"] = "bonding1,bridge1"
     assert plan_core(NETWORK, CORE_A, live).empty
 
 
 def test_dynamic_rows_are_invisible() -> None:
     live = core_live()
-    live["ipv6/address"].append({".id": "*99", "address": "fe80::1/64", "interface": "vlan101", "dynamic": "true"})
+    live["ipv6/address"].append({".id": "*99", "address": "fe80::1/64", "interface": "vlan4000", "dynamic": "true"})
     draft = plan_core(NETWORK, CORE_A, live)
     assert draft.empty and draft.unmanaged == ()
 
@@ -93,151 +120,103 @@ def test_the_order_comes_from_nextid_not_the_listing() -> None:
 
 def test_a_changed_field_is_set_back() -> None:
     live = core_live()
-    row(live, "routing/bgp/connection", name="ul-pve1")["remote.as"] = "4200000099"
+    row(live, "interface/vrrp", name="vrrp200-v4")["priority"] = "150"
 
     draft = plan_core(NETWORK, CORE_A, live)
 
-    assert [op.describe() for op in draft.ops] == [
-        "~ /routing/bgp/connection name=ul-pve1: remote.as: 4200000099 -> 4200000011"
-    ]
-    assert [op.describe() for op in draft.inverse_ops] == [
-        "~ /routing/bgp/connection name=ul-pve1: remote.as: 4200000011 -> 4200000099"
-    ]
+    assert [op.describe() for op in draft.ops] == ["~ /interface/vrrp name=vrrp200-v4: priority: 150 -> 200"]
+    assert [op.describe() for op in draft.inverse_ops] == ["~ /interface/vrrp name=vrrp200-v4: priority: 200 -> 150"]
+    assert [w.code for w in draft.warnings] == []
     assert_converges(draft, NETWORK, live)
 
 
 def test_a_managed_field_set_by_hand_goes_back_to_its_default() -> None:
     live = leaf_live()
-    row(live, "interface/bonding", name="bond-pve1")["disabled"] = "true"
-    row(live, "interface/bridge/port", interface="peer-link")["disabled"] = "true"
+    row(live, "interface/bonding", name="bonding101")["disabled"] = "true"
+    row(live, "interface/bridge/port", interface="bonding1")["disabled"] = "true"
 
     draft = plan_leaf(NETWORK, LEAF_A, live)
 
     assert [op.describe() for op in draft.ops] == [
-        "~ /interface/bonding name=bond-pve1: disabled: true -> (default)",
-        "~ /interface/bridge/port bridge=bridge interface=peer-link: disabled: true -> (default)",
+        "~ /interface/bonding name=bonding101: disabled: true -> (default)",
+        "~ /interface/bridge/port bridge=bridge1 interface=bonding1: disabled: true -> (default)",
     ]
     assert_converges(draft, NETWORK, live, leaf=True)
 
 
-def test_a_new_node_adds_its_chain_before_its_connection() -> None:
-    bigger = Network(fabric=FABRIC, cores=CORES, leafs=LEAFS, nodes=(*NODES, node(4)))
+def test_a_new_node_adds_its_bond_and_bridge_port_then_tags_them() -> None:
+    bigger = with_pve4()
 
-    draft = plan_core(bigger, bigger.core_by_name["core-a"], core_live())
+    draft = plan_leaf(bigger, bigger.leafs[0], leaf_live_with_spare_port())
 
-    assert (GOLDEN / "core-a-add-pve4.txt").read_text() == draft.diff
-    assert_converges(draft, bigger, core_live())
+    assert (GOLDEN / "leaf-a-add-pve4.txt").read_text() == draft.diff
+    assert_converges(draft, bigger, leaf_live_with_spare_port(), leaf=True)
 
 
-def test_a_removed_node_loses_its_connection_then_its_chain() -> None:
+def test_a_removed_node_loses_its_tags_then_its_bridge_port_then_its_bond() -> None:
     smaller = without_pve3()
 
-    draft = plan_core(smaller, smaller.core_by_name["core-a"], core_live())
+    draft = plan_leaf(smaller, smaller.leafs[0], leaf_live())
 
-    assert (GOLDEN / "core-a-remove-pve3.txt").read_text() == draft.diff
-    assert all(op.action == "remove" for op in draft.ops)
-    assert_converges(draft, smaller, core_live())
+    assert (GOLDEN / "leaf-a-remove-pve3.txt").read_text() == draft.diff
+    assert_converges(draft, smaller, leaf_live(), leaf=True)
 
 
 def test_a_hand_made_row_is_unmanaged_and_left_alone() -> None:
     live = core_live()
-    live["routing/bgp/connection"].append({".id": "*90", "name": "isp1", "remote.as": "64500"})
-    live["routing/filter/rule"].insert(0, {".id": "*91", "chain": "isp-in", "rule": "accept"})
+    live["interface/vlan"].append({".id": "*90", "name": "vlan99", "interface": "bridge1", "vlan-id": "99"})
+    live["ip/address"].insert(0, {".id": "*91", "address": "192.0.2.1/24", "interface": "ether1"})
     link(live)
 
     draft = plan_core(NETWORK, CORE_A, live)
 
     assert draft.empty
     assert [(u.path, u.key) for u in draft.unmanaged] == [
-        ("routing/filter/rule", {"chain": "isp-in", "comment": ""}),
-        ("routing/bgp/connection", {"name": "isp1"}),
+        ("interface/vlan", {"name": "vlan99"}),
+        ("ip/address", {"address": "192.0.2.1/24", "interface": "ether1"}),
     ]
 
 
 def test_a_hand_bootstrapped_row_is_adopted_without_a_guard_or_warning() -> None:
     live = core_live()
-    for menu in ("interface/vlan", "ipv6/address", "routing/bgp/instance"):
+    for menu in ("interface/vlan", "interface/vrrp", "ipv6/address"):
         for r in live[menu]:
             del r["comment"]
 
     draft = plan_core(NETWORK, CORE_A, live)
 
     assert {op.action for op in draft.ops} == {"set"}
-    assert all(op.fields == {"comment": "sharpwire"} for op in draft.ops)
+    assert all(set(op.fields) == {"comment"} for op in draft.ops)
     assert draft.guard_violations == () and draft.warnings == ()
     assert_converges(draft, NETWORK, live)
 
 
-def test_duplicate_owned_rules_stop_the_plan() -> None:
-    # RouterOS accepts duplicate comments. An op names a row by key only, so it couldn't say which one it means:
-    # removing "the" duplicate could remove the good rule and keep a bad one.
-    live = core_live()
-    reject = row(live, "routing/filter/rule", comment="sharpwire:ul-out:reject")
-    live["routing/filter/rule"].append({**reject, ".id": "*92", "rule": "accept"})
-    link(live)
-
-    with pytest.raises(LiveStateError) as exc:
-        plan_core(NETWORK, CORE_A, live)
-    assert exc.value.problems == [
-        "The device has 2 /routing/filter/rule rows with chain=ul-out comment=sharpwire:ul-out:reject. "
-        "Remove the extras by hand: a plan can't tell them apart."
-    ]
-
-
 def test_duplicate_rows_matching_a_rendered_key_stop_the_plan_even_unmarked() -> None:
+    # RouterOS accepts some duplicates. An op names a row by key only, so it couldn't say which one it means.
     live = core_live()
-    bfd = row(live, "routing/bfd/configuration", interfaces="vlan101,vlan300")
-    del bfd["comment"]
-    live["routing/bfd/configuration"].append({**bfd, ".id": "*93"})
-    with pytest.raises(LiveStateError, match="2 /routing/bfd/configuration rows"):
+    address = row(live, "ipv6/address", interface="vrrp10-v6")
+    del address["comment"]
+    live["ipv6/address"].append({**address, ".id": "*93"})
+    with pytest.raises(LiveStateError, match="2 /ipv6/address rows"):
         plan_core(NETWORK, CORE_A, live)
 
 
 def test_duplicate_hand_made_rows_are_just_unmanaged() -> None:
     live = core_live()
-    isp = {"name": "isp1", "remote.as": "64500"}
-    live["routing/bgp/connection"] += [{".id": "*94", **isp}, {".id": "*95", **isp}]
+    stray = {"address": "192.0.2.1/24", "interface": "ether1"}
+    live["ip/address"] += [{".id": "*94", **stray}, {".id": "*95", **stray}]
     draft = plan_core(NETWORK, CORE_A, live)
     assert draft.empty
-    assert [u.key for u in draft.unmanaged] == [{"name": "isp1"}, {"name": "isp1"}]
+    assert [u.key for u in draft.unmanaged] == [stray, stray]
 
 
 def test_a_comment_merely_starting_with_sharpwire_isnt_ownership() -> None:
     live = core_live()
-    live["routing/bgp/connection"].append({".id": "*96", "name": "isp1", "comment": "sharpwire: do not touch"})
-    draft = plan_core(NETWORK, CORE_A, live)
-    assert draft.empty and [u.key for u in draft.unmanaged] == [{"name": "isp1"}]
-
-
-def test_a_rule_marked_for_another_chain_isnt_owned_in_this_one() -> None:
-    live = core_live()
-    live["routing/filter/rule"].append(
-        {".id": "*97", "chain": "isp-in", "rule": "accept", "comment": "sharpwire:pub-in:accept-x"}
+    live["interface/vlan"].append(
+        {".id": "*96", "name": "vlan99", "interface": "bridge1", "vlan-id": "99", "comment": "sharpwire: do not touch"}
     )
-    link(live)
     draft = plan_core(NETWORK, CORE_A, live)
-    assert draft.empty and [u.path for u in draft.unmanaged] == ["routing/filter/rule"]
-
-
-def test_a_hand_made_rule_in_a_sharpwire_chain_stops_the_plan() -> None:
-    live = core_live()
-    rules = live["routing/filter/rule"]
-    first_pub = next(i for i, r in enumerate(rules) if r["chain"] == "pub-in")
-    rules.insert(first_pub, {".id": "*98", "chain": "pub-in", "rule": "if (dst in 203.0.113.0/24) { accept }"})
-    link(live)
-    with pytest.raises(LiveStateError) as exc:
-        plan_core(NETWORK, CORE_A, live)
-    assert exc.value.problems == [
-        "The device has a rule sharpwire didn't make in its chain pub-in ('if (dst in 203.0.113.0/24) { accept }'). "
-        "Move it to another chain or remove it."
-    ]
-
-
-def test_an_unreadable_filter_order_stops_the_plan() -> None:
-    live = core_live()
-    live["routing/filter/rule"][3][".nextid"] = "*1"  # a loop back to the first rule
-    with pytest.raises(LiveStateError, match=r"couldn't be read from \.nextid"):
-        plan_core(NETWORK, CORE_A, live)
+    assert draft.empty and [u.key for u in draft.unmanaged] == [{"name": "vlan99"}]
 
 
 def test_a_port_another_bond_holds_stops_the_plan() -> None:
@@ -248,68 +227,29 @@ def test_a_port_another_bond_holds_stops_the_plan() -> None:
     with pytest.raises(LiveStateError) as exc:
         plan_core(NETWORK, CORE_A, live)
     assert exc.value.problems == [
-        "sfp-sfpplus1, sfp-sfpplus2 are in bond bond-old on the device, but NetBox puts them in bond-leafs. Move by hand first."
+        "sfp-sfpplus1, sfp-sfpplus2 are in bond bond-old on the device, but NetBox puts them in bonding1. "
+        "Move by hand first."
     ]
 
 
 def test_an_interface_in_another_bridge_or_a_vlan_under_another_name_stops_the_plan() -> None:
     live = leaf_live()
-    row(live, "interface/bridge/port", interface="bond-pve1")["bridge"] = "bridge-old"
-    row(live, "interface/vlan", name="mgmt")["name"] = "vlan10"
+    row(live, "interface/bridge/port", interface="bonding101")["bridge"] = "bridge-old"
+    row(live, "interface/vlan", name="vlan10")["name"] = "mgmt"
     with pytest.raises(LiveStateError) as exc:
         plan_leaf(NETWORK, LEAF_A, live)
     assert exc.value.problems == [
-        "bond-pve1 is a port of bridge bridge-old on the device, but NetBox puts it in bridge. Move it by hand first.",
-        "VLAN 10 on bridge is vlan10 on the device, but mgmt in NetBox. Rename it by hand first.",
+        "bonding101 is a port of bridge bridge-old on the device, but NetBox puts it in bridge1. Move it by hand first.",
+        "VLAN 10 on bridge1 is mgmt on the device, but vlan10 in NetBox. Rename it by hand first.",
     ]
-
-
-def test_an_owned_routing_row_missing_its_key_still_plans_and_inverts() -> None:
-    # Routing menus leave out a field never written, keys included.
-    live = core_live()
-    live["routing/bfd/configuration"].append({".id": "*9A", "comment": "sharpwire", "min-rx": "300ms"})
-    draft = plan_core(NETWORK, CORE_A, live)
-    assert [op.describe() for op in draft.ops] == ['- /routing/bfd/configuration interfaces=""']
-    assert_converges(draft, NETWORK, live)
-
-
-def test_add_move_and_remove_in_one_chain_converge() -> None:
-    live = core_live()
-    rules = live["routing/filter/rule"]
-    pub = [r for r in rules if r["chain"] == "pub-in"]
-    rest = [r for r in rules if r["chain"] != "pub-in"]
-    # Drop the IPv4 accept, put reject first, and leave a stale owned rule in the chain.
-    stale = {".id": "*9B", "chain": "pub-in", "rule": "accept", "comment": "sharpwire:pub-in:accept-old"}
-    live["routing/filter/rule"] = [*rest, pub[2], stale, pub[1]]
-    link(live)
-
-    draft = plan_core(NETWORK, CORE_A, live)
-
-    assert {op.action for op in draft.ops} == {"add", "move", "remove"}
-    assert_converges(draft, NETWORK, live)
-
-
-def test_rules_out_of_order_are_moved_back() -> None:
-    live = core_live()
-    rules = live["routing/filter/rule"]
-    chain = [r for r in rules if r["chain"] == "pub-in"]
-    others = [r for r in rules if r["chain"] != "pub-in"]
-    live["routing/filter/rule"] = [*others, *reversed(chain)]
-    link(live)
-
-    draft = plan_core(NETWORK, CORE_A, live)
-
-    assert {op.action for op in draft.ops} == {"move"}
-    assert len(draft.ops) == 2  # three rules reversed: one stays, two move
-    assert_converges(draft, NETWORK, live)
 
 
 def test_a_missing_physical_port_is_a_problem_not_an_op() -> None:
     live = core_live()
-    live["interface/ethernet"] = live["interface/ethernet"][:1]
+    live["interface/ethernet"] = live["interface/ethernet"][:2]
     with pytest.raises(LiveStateError) as exc:
         plan_core(NETWORK, CORE_A, live)
-    assert exc.value.problems == ["The device has no /interface/ethernet name=sfp-sfpplus2."]
+    assert exc.value.problems == ["The device has no /interface/ethernet name=sfp-sfpplus4."]
 
 
 def test_ops_create_dependencies_first_and_remove_dependents_first() -> None:
@@ -319,30 +259,180 @@ def test_ops_create_dependencies_first_and_remove_dependents_first() -> None:
     order = list(MENUS)
     paths = [op.path for op in draft.ops]
     assert paths == sorted(paths, key=order.index)
+    assert "interface/vrrp" in paths and paths.index("interface/vrrp") < paths.index("ipv6/address")
     # And its inverse removes them all, dependents first.
     inverse_paths = [op.path for op in draft.inverse_ops]
     assert inverse_paths == sorted(inverse_paths, key=order.index, reverse=True)
 
 
+# --- Ordered menus: filter rules, keyed by chain and comment -------------------------------------------------------
+# No render uses them in phase 1 until BGP comes from NetBox (build step 6). The engine is tested on rules of its own.
+
+RULE_MENUS = ("routing/filter/rule", "routing/bfd/configuration", "routing/bgp/connection")
+
+
+def rules() -> list[Resource]:
+    chains = {
+        "pub-in": [
+            ("accept-v6", "if (dst in 2001:db8:70::/48) { accept }"),
+            ("accept-v4", "if (dst in 198.51.100.0/24) { accept }"),
+            ("reject", "reject"),
+        ],
+        "ul-out": [("accept", "accept"), ("reject", "reject")],
+    }
+    out = [
+        ordered("routing/filter/rule", chain, name, i, ("rule", rule))
+        for chain, named in chains.items()
+        for i, (name, rule) in enumerate(named)
+    ]
+    out.append(item("routing/bfd/configuration", ("interfaces", "vlan4000"), ("min-rx", "300ms"), key=("interfaces",)))
+    out.append(item("routing/bgp/connection", ("name", "core-b"), ("remote.as", "64512"), ("use-bfd", "yes")))
+    return out
+
+
+def rules_live() -> dict[str, list[dict[str, str]]]:
+    return device_view(rules())
+
+
+def rules_diff(live: dict) -> routeros_diff.Diff:
+    return routeros_diff.diff(rules(), live, RULE_MENUS)
+
+
+def assert_rules_converge(live: dict) -> routeros_diff.Diff:
+    result = rules_diff(live)
+    inverse = routeros_diff.inverse(live, result.ops, RULE_MENUS)
+    assert_desired_converges(rules(), live, result.ops, inverse, RULE_MENUS)
+    return result
+
+
+def test_routing_values_written_differently_are_in_sync() -> None:
+    live = rules_live()
+    row(live, "routing/bfd/configuration", interfaces="vlan4000")["min-rx"] = "0.3s"
+    row(live, "routing/bgp/connection", name="core-b")["use-bfd"] = "true"
+    assert rules_diff(live).ops == ()
+
+
+def test_a_hand_made_routing_row_is_unmanaged() -> None:
+    live = rules_live()
+    live["routing/bgp/connection"].append({".id": "*90", "name": "isp1", "remote.as": "64500"})
+    live["routing/filter/rule"].insert(0, {".id": "*91", "chain": "isp-in", "rule": "accept"})
+    link(live)
+    result = rules_diff(live)
+    assert result.ops == ()
+    assert [(u.path, u.key) for u in result.unmanaged] == [
+        ("routing/filter/rule", {"chain": "isp-in", "comment": ""}),
+        ("routing/bgp/connection", {"name": "isp1"}),
+    ]
+
+
+def test_duplicate_owned_rules_stop_the_plan() -> None:
+    live = rules_live()
+    reject = row(live, "routing/filter/rule", comment="sharpwire:ul-out:reject")
+    live["routing/filter/rule"].append({**reject, ".id": "*92", "rule": "accept"})
+    link(live)
+    with pytest.raises(LiveStateError) as exc:
+        rules_diff(live)
+    assert exc.value.problems == [
+        "The device has 2 /routing/filter/rule rows with chain=ul-out comment=sharpwire:ul-out:reject. "
+        "Remove the extras by hand: a plan can't tell them apart."
+    ]
+
+
+def test_a_rule_marked_for_another_chain_isnt_owned_in_this_one() -> None:
+    live = rules_live()
+    live["routing/filter/rule"].append(
+        {".id": "*97", "chain": "isp-in", "rule": "accept", "comment": "sharpwire:pub-in:accept-x"}
+    )
+    link(live)
+    result = rules_diff(live)
+    assert result.ops == () and [u.path for u in result.unmanaged] == ["routing/filter/rule"]
+
+
+def test_a_hand_made_rule_in_a_sharpwire_chain_stops_the_plan() -> None:
+    live = rules_live()
+    rows = live["routing/filter/rule"]
+    rows.insert(0, {".id": "*98", "chain": "pub-in", "rule": "if (dst in 203.0.113.0/24) { accept }"})
+    link(live)
+    with pytest.raises(LiveStateError) as exc:
+        rules_diff(live)
+    assert exc.value.problems == [
+        "The device has a rule sharpwire didn't make in its chain pub-in ('if (dst in 203.0.113.0/24) { accept }'). "
+        "Move it to another chain or remove it."
+    ]
+
+
+def test_an_unreadable_filter_order_stops_the_plan() -> None:
+    live = rules_live()
+    live["routing/filter/rule"][3][".nextid"] = "*1"  # a loop back to the first rule
+    with pytest.raises(LiveStateError, match=r"couldn't be read from \.nextid"):
+        rules_diff(live)
+
+
+def test_an_owned_routing_row_missing_its_key_still_plans_and_inverts() -> None:
+    # Routing menus leave out a field never written, keys included.
+    live = rules_live()
+    live["routing/bfd/configuration"].append({".id": "*9A", "comment": "sharpwire", "min-rx": "300ms"})
+    result = assert_rules_converge(live)
+    assert [op.describe() for op in result.ops] == ['- /routing/bfd/configuration interfaces=""']
+
+
+def test_add_move_and_remove_in_one_chain_converge() -> None:
+    live = rules_live()
+    rows = live["routing/filter/rule"]
+    pub = [r for r in rows if r["chain"] == "pub-in"]
+    rest = [r for r in rows if r["chain"] != "pub-in"]
+    # Drop the IPv4 accept, put reject first, and leave a stale owned rule in the chain.
+    stale = {".id": "*9B", "chain": "pub-in", "rule": "accept", "comment": "sharpwire:pub-in:accept-old"}
+    live["routing/filter/rule"] = [*rest, pub[2], stale, pub[0]]
+    link(live)
+    result = assert_rules_converge(live)
+    assert {op.action for op in result.ops} == {"add", "move", "remove"}
+
+
+def test_rules_out_of_order_are_moved_back() -> None:
+    live = rules_live()
+    rows = live["routing/filter/rule"]
+    chain = [r for r in rows if r["chain"] == "pub-in"]
+    others = [r for r in rows if r["chain"] != "pub-in"]
+    live["routing/filter/rule"] = [*others, *reversed(chain)]
+    link(live)
+    result = assert_rules_converge(live)
+    assert {op.action for op in result.ops} == {"move"}
+    assert len(result.ops) == 2  # three rules reversed: one stays, two move
+
+
+def test_the_fingerprint_counts_order_only_within_a_chain() -> None:
+    live = rules_live()
+    before = fingerprint(live, RULE_MENUS)
+    rows = live["routing/filter/rule"]
+    live["routing/filter/rule"] = [
+        *(r for r in rows if r["chain"] == "ul-out"),
+        *(r for r in rows if r["chain"] != "ul-out"),
+    ]
+    link(live)
+    assert fingerprint(live, RULE_MENUS) == before
+
+    pub_in = [r for r in live["routing/filter/rule"] if r["chain"] == "pub-in"]
+    others = [r for r in live["routing/filter/rule"] if r["chain"] != "pub-in"]
+    live["routing/filter/rule"] = [*others, *reversed(pub_in)]
+    link(live)
+    assert fingerprint(live, RULE_MENUS) != before
+
+
 # --- Guards and warnings ------------------------------------------------------------------------------------------
 
 
-def with_core_a(**update: object) -> Network:
-    cores = tuple(c.model_copy(update=update) if c.name == "core-a" else c for c in CORES)
-    return Network(fabric=FABRIC, cores=cores, leafs=LEAFS, nodes=NODES)
-
-
-def test_changing_the_mgmt_address_violates_the_hard_guard() -> None:
-    live = core_live()
+def test_changing_the_leaf_mgmt_address_violates_the_hard_guard() -> None:
+    live = leaf_live()
     row(live, "ipv6/address", interface="vlan10")["address"] = "2001:db8:100::99/64"
 
-    draft = plan_core(NETWORK, CORE_A, live)
+    draft = plan_leaf(NETWORK, LEAF_A, live)
 
     assert draft.guard_violations == (
-        "core-a: the plan changes an address on the mgmt interface vlan10 (2001:db8:100::2/64), which the controller's "
-        "management session depends on. Make NetBox match the device instead.",
-        "core-a: the plan changes an address on the mgmt interface vlan10 (2001:db8:100::99/64), which the controller's "
-        "management session depends on. Make NetBox match the device instead.",
+        "leaf-a: the plan changes an address on the mgmt interface vlan10 (2001:db8:100::21/64), which the "
+        "controller's management session depends on. Make NetBox match the device instead.",
+        "leaf-a: the plan changes an address on the mgmt interface vlan10 (2001:db8:100::99/64), which the "
+        "controller's management session depends on. Make NetBox match the device instead.",
     )
 
 
@@ -364,16 +454,16 @@ def test_moving_the_mgmt_interface_violates_the_hard_guard() -> None:
 
 
 def test_adopting_a_bootstrap_bond_that_changes_its_mode_is_guarded() -> None:
-    # The first plan on a hand-bootstrapped core: bond-leafs was made active-backup on one port, without the marker.
+    # The first plan on a hand-bootstrapped core: bonding1 was made active-backup on one port, without the marker.
     live = core_live()
-    bond = row(live, "interface/bonding", name="bond-leafs")
+    bond = row(live, "interface/bonding", name="bonding1")
     bond.update({"mode": "active-backup", "slaves": "sfp-sfpplus1"})
     del bond["comment"]
 
     draft = plan_core(NETWORK, CORE_A, live)
 
     assert [v.split(",")[0] for v in draft.guard_violations] == [
-        "core-a: the plan changes the bond bond-leafs on the mgmt path"
+        "core-a: the plan changes the bond bonding1 on the mgmt path"
     ]
 
 
@@ -381,7 +471,7 @@ def test_disabling_a_mgmt_port_is_guarded_and_its_mtu_is_a_warning() -> None:
     live = core_live()
     row(live, "interface/ethernet", name="sfp-sfpplus1")["disabled"] = "true"
     row(live, "interface/ethernet", name="sfp-sfpplus2")["mtu"] = "1500"
-    row(live, "interface/bonding", name="bond-leafs")["lacp-rate"] = "30secs"
+    row(live, "interface/bonding", name="bonding1")["lacp-rate"] = "30secs"
 
     draft = plan_core(NETWORK, CORE_A, live)
 
@@ -389,19 +479,32 @@ def test_disabling_a_mgmt_port_is_guarded_and_its_mtu_is_a_warning() -> None:
         "core-a: the plan changes the port sfp-sfpplus1 on the mgmt path"
     ]
     assert [w.message for w in draft.warnings] == [
-        "core-a: the mgmt path changes: the port sfp-sfpplus2, the bond bond-leafs."
+        "core-a: the mgmt path changes: the port sfp-sfpplus2, the bond bonding1."
+    ]
+
+
+def test_the_core_bridge_is_on_the_mgmt_path() -> None:
+    live = core_live()
+    row(live, "interface/bridge", name="bridge1")["vlan-filtering"] = "false"
+    row(live, "interface/bridge/port", interface="bonding1")["frame-types"] = "admit-all"
+
+    draft = plan_core(NETWORK, CORE_A, live)
+
+    assert [v.split(",")[0] for v in draft.guard_violations] == [
+        "core-a: the plan changes the bridge bridge1 on the mgmt path",
+        "core-a: the plan changes the bridge port bonding1 on the mgmt path",
     ]
 
 
 def test_a_leaf_without_vlan_filtering_or_with_its_mgmt_vlan_row_replaced_is_guarded() -> None:
     live = leaf_live()
-    row(live, "interface/bridge", name="bridge")["vlan-filtering"] = "false"
+    row(live, "interface/bridge", name="bridge1")["vlan-filtering"] = "false"
     row(live, "interface/bridge/vlan", vlan_ids="10")["vlan-ids"] = "10,999"
 
     draft = plan_leaf(NETWORK, LEAF_A, live)
 
     assert [v.split(",")[0] for v in draft.guard_violations] == [
-        "leaf-a: the plan changes the bridge bridge on the mgmt path",
+        "leaf-a: the plan changes the bridge bridge1 on the mgmt path",
         "leaf-a: the plan changes the bridge VLAN carrying mgmt VLAN 10",
         "leaf-a: the plan changes the bridge VLAN carrying mgmt VLAN 10",
     ]
@@ -410,7 +513,7 @@ def test_a_leaf_without_vlan_filtering_or_with_its_mgmt_vlan_row_replaced_is_gua
 def test_removing_a_bridge_port_that_carries_mgmt_is_guarded() -> None:
     live = leaf_live()
     live["interface/bridge/port"].append(
-        {".id": "*A1", "bridge": "bridge", "interface": "bond-old", "comment": "sharpwire"}
+        {".id": "*A1", "bridge": "bridge1", "interface": "bond-old", "comment": "sharpwire"}
     )
     tagged = row(live, "interface/bridge/vlan", vlan_ids="10")
     tagged["tagged"] += ",bond-old"
@@ -420,39 +523,48 @@ def test_removing_a_bridge_port_that_carries_mgmt_is_guarded() -> None:
     assert any("the bridge port bond-old on the mgmt path" in v for v in draft.guard_violations)
 
 
-def test_a_bgp_instance_change_is_a_warning() -> None:
-    network = with_core_a(asn=4200000002)
-    draft = plan_core(network, network.core_by_name["core-a"], core_live())
-    assert [w.code for w in draft.warnings] == ["core_bgp_instance"]
-
-
 def test_a_peer_link_bridge_port_or_a_disabled_peer_link_vlan_is_a_warning_and_the_port_a_guard() -> None:
     live = leaf_live()
-    row(live, "interface/bridge/port", interface="peer-link")["frame-types"] = "admit-all"
-    row(live, "interface/bridge/vlan", vlan_ids="300")["disabled"] = "true"
+    row(live, "interface/bridge/port", interface="bonding1")["frame-types"] = "admit-all"
+    row(live, "interface/bridge/vlan", vlan_ids="4000")["disabled"] = "true"
 
     draft = plan_leaf(NETWORK, LEAF_A, live)
 
     # The peer-link carries mgmt too, so its frame types are guarded as well as an MLAG warning.
     assert [v.split(",")[0] for v in draft.guard_violations] == [
-        "leaf-a: the plan changes the bridge port peer-link on the mgmt path"
+        "leaf-a: the plan changes the bridge port bonding1 on the mgmt path"
     ]
     assert [w.code for w in draft.warnings] == ["leaf_mlag", "leaf_peer_link_vlans"]
-    assert draft.warnings[1].message == "leaf-a: the peer-link's VLANs change (300)."
+    assert draft.warnings[1].message == "leaf-a: the peer-link's VLANs change (4000)."
 
 
 def test_leaf_mlag_and_peer_link_vlan_changes_are_warnings() -> None:
     live = leaf_live()
-    row(live, "interface/bridge", name="bridge")["mlag-peer-port"] = "sfp-sfpplus15"
-    vlan = row(live, "interface/bridge/vlan", vlan_ids="300")
-    vlan["tagged"] = vlan["tagged"].replace("peer-link,", "")
+    row(live, "interface/bridge", name="bridge1")["mlag-peer-port"] = "sfp-sfpplus15"
+    vlan = row(live, "interface/bridge/vlan", vlan_ids="200-299")
+    vlan["tagged"] = vlan["tagged"].replace("bonding1,", "")
 
     draft = plan_leaf(NETWORK, LEAF_A, live)
 
     # The bridge carries mgmt too, so its change is a mgmt path warning as well.
     assert [w.code for w in draft.warnings] == ["mgmt_path", "leaf_mlag", "leaf_peer_link_vlans"]
-    assert draft.warnings[2].message == "leaf-a: the peer-link's VLANs change (300)."
+    assert draft.warnings[2].message == "leaf-a: the peer-link's VLANs change (200-299)."
     assert_converges(draft, NETWORK, live, leaf=True)
+
+
+def test_removing_the_interface_mgmt_sits_on_violates_the_hard_guard() -> None:
+    live = core_live()
+    live["interface/bridge"].append({".id": "*93", "name": "bridge-old", "comment": "sharpwire"})
+    row(live, "interface/vlan", name="vlan10")["interface"] = "bridge-old"
+    link(live)
+
+    draft = plan_core(NETWORK, CORE_A, live)
+
+    # Moving vlan10 back to bridge1, and removing bridge-old from under it, both touch the session.
+    assert [v.split(",")[0] for v in draft.guard_violations] == [
+        "core-a: the plan changes the mgmt interface vlan10",
+        "core-a: the plan changes bridge-old",
+    ]
 
 
 # --- Comments: NetBox's text with sharpwire's marker ------------------------------------------------------------------
@@ -485,7 +597,7 @@ def test_a_comment_is_one_line_and_gives_its_text_back() -> None:
 def test_adopting_a_row_keeps_a_comment_netbox_has() -> None:
     live = leaf_live()
     # Spacing doesn't count as a different comment.
-    row(live, "interface/bonding", name="bond-pve1")["comment"] = " pve1-bond0 "
+    row(live, "interface/bonding", name="bonding101")["comment"] = " pve1-bond0 "
 
     draft = plan_leaf(NETWORK, LEAF_A, live)
 
@@ -496,7 +608,7 @@ def test_adopting_a_row_keeps_a_comment_netbox_has() -> None:
 
 def test_adopting_a_row_warns_when_it_loses_a_hand_written_comment() -> None:
     live = leaf_live()
-    row(live, "interface/bonding", name="peer-link")["comment"] = "interlink"
+    row(live, "interface/bonding", name="bonding1")["comment"] = "interlink"
 
     draft = plan_leaf(NETWORK, LEAF_A, live)
 
@@ -514,7 +626,7 @@ def test_a_port_comment_comes_from_the_cabling_and_rolls_back() -> None:
         else:
             port["comment"] = before
         draft = plan_leaf(NETWORK, LEAF_A, live)
-        assert [op.fields for op in draft.ops] == [{"comment": "pve1-eno1"}]
+        assert [op.fields for op in draft.ops] == [{"comment": "pve1-nic0"}]
         # sharpwire's own text from an older cable isn't a hand-written comment.
         assert draft.warnings == () and draft.guard_violations == ()
         assert_converges(draft, NETWORK, live, leaf=True)
@@ -530,7 +642,7 @@ def _leaf_a_ports(**update: str) -> Leaf:
 
 def test_a_port_without_a_cable_gets_its_description_or_nothing() -> None:
     live = leaf_live()
-    row(live, "interface/ethernet", name="sfp-sfpplus1")["comment"] = "pve1-eno1"
+    row(live, "interface/ethernet", name="sfp-sfpplus1")["comment"] = "pve1-nic0"
 
     uncabled = _leaf_a_ports(far_device="", far_port="")
     network = NETWORK.model_copy(update={"leafs": (uncabled, *NETWORK.leafs[1:])})
@@ -538,7 +650,7 @@ def test_a_port_without_a_cable_gets_its_description_or_nothing() -> None:
     # The cable is gone from NetBox, so its old far end is cleared, and put back on rollback.
     sfp1 = {"name": "sfp-sfpplus1"}
     assert [op.fields for op in draft.ops if op.key == sfp1] == [{"comment": ""}]
-    assert [op.fields for op in draft.inverse_ops if op.key == sfp1] == [{"comment": "pve1-eno1"}]
+    assert [op.fields for op in draft.inverse_ops if op.key == sfp1] == [{"comment": "pve1-nic0"}]
     assert draft.warnings == ()
     assert_converges(draft, network, live, leaf=True)
 
@@ -551,14 +663,14 @@ def test_a_port_comment_doesnt_change_the_fingerprint() -> None:
     before = fingerprint(live, LEAF_MENUS)
     row(live, "interface/ethernet", name="sfp-sfpplus1")["comment"] = "by hand"
     assert fingerprint(live, LEAF_MENUS) == before
-    row(live, "interface/bonding", name="bond-pve1")["comment"] = "by hand"
+    row(live, "interface/bonding", name="bonding101")["comment"] = "by hand"
     assert fingerprint(live, LEAF_MENUS) != before
 
 
 def test_a_row_marked_with_text_is_removed_once_its_not_rendered() -> None:
     live = leaf_live()
     live["interface/vlan"].append(
-        {".id": "*B1", "name": "old", "interface": "bridge", "vlan-id": "77", "comment": "old vlan [sharpwire]"}
+        {".id": "*B1", "name": "old", "interface": "bridge1", "vlan-id": "77", "comment": "old vlan [sharpwire]"}
     )
     draft = plan_leaf(NETWORK, LEAF_A, live)
     assert [(op.action, op.key) for op in draft.ops] == [("remove", {"name": "old"})]
@@ -570,49 +682,15 @@ def test_a_row_marked_with_text_is_removed_once_its_not_rendered() -> None:
 def test_the_fingerprint_ignores_fields_sharpwire_doesnt_manage() -> None:
     live = core_live()
     before = fingerprint(live, CORE_MENUS)
-    row(live, "interface/vlan", name="vlan101")["running"] = "true"
+    row(live, "interface/vlan", name="vlan4000")["running"] = "true"
     assert fingerprint(live, CORE_MENUS) == before
-    row(live, "interface/vlan", name="vlan101")["mtu"] = "1500"
+    row(live, "interface/vlan", name="vlan4000")["mtu"] = "1500"
     assert fingerprint(live, CORE_MENUS) != before
-
-
-def test_the_fingerprint_counts_order_only_within_a_chain() -> None:
-    live = core_live()
-    before = fingerprint(live, CORE_MENUS)
-    live["routing/bgp/connection"].reverse()
-    rules = live["routing/filter/rule"]
-    live["routing/filter/rule"] = [
-        *(r for r in rules if r["chain"] == "pub-in"),
-        *(r for r in rules if r["chain"] != "pub-in"),
-    ]
-    link(live)
-    assert fingerprint(live, CORE_MENUS) == before
-
-    pub_in = [r for r in live["routing/filter/rule"] if r["chain"] == "pub-in"]
-    live["routing/filter/rule"] = [*reversed(pub_in), *live["routing/filter/rule"][len(pub_in) :]]
-    link(live)
-    assert fingerprint(live, CORE_MENUS) != before
-
-
-def test_removing_the_interface_mgmt_sits_on_violates_the_hard_guard() -> None:
-    live = core_live()
-    live["interface/bonding"].append({".id": "*93", "name": "bond-old", "slaves": "ether9", "comment": "sharpwire"})
-    vlan10 = row(live, "interface/vlan", name="vlan10")
-    vlan10["interface"] = "bond-old"
-    link(live)
-
-    draft = plan_core(NETWORK, CORE_A, live)
-
-    # Moving vlan10 back to bond-leafs, and removing bond-old from under it, both touch the session.
-    assert [v.split(",")[0] for v in draft.guard_violations] == [
-        "core-a: the plan changes the mgmt interface vlan10",
-        "core-a: the plan changes bond-old",
-    ]
 
 
 def test_menus_outside_the_role_are_never_read() -> None:
     live = core_live()
-    live["interface/bridge"] = [{".id": "*1", "name": "stray", "comment": "sharpwire"}]
+    live["routing/bgp/connection"] = [{".id": "*1", "name": "stray", "comment": "sharpwire"}]
     assert plan_core(NETWORK, CORE_A, live).empty
 
 
@@ -657,10 +735,10 @@ def test_the_plan_doesnt_change_the_live_state_it_reads() -> None:
 
 def test_setting_mlag_on_a_plain_bridge_rolls_back_to_none() -> None:
     live = leaf_live()
-    row(live, "interface/bridge", name="bridge")["mlag-peer-port"] = "none"
+    row(live, "interface/bridge", name="bridge1")["mlag-peer-port"] = "none"
 
     draft = plan_leaf(NETWORK, LEAF_A, live)
 
-    assert [op.fields for op in draft.ops] == [{"mlag-peer-port": "peer-link"}]
+    assert [op.fields for op in draft.ops] == [{"mlag-peer-port": "bonding1"}]
     assert [op.fields for op in draft.inverse_ops] == [{"mlag-peer-port": "none"}]
     assert_converges(draft, NETWORK, live, leaf=True)

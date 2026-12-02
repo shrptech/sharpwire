@@ -49,6 +49,7 @@ Leafs:
 - A port's `mtu` and `l2mtu` change flaps that port only (CCR2116, CRS317).
 - There is no `/interface/bridge/mlag` in 7.25: MLAG is set on the bridge (`mlag-peer-port`). Read on a CRS317 on 7.25.2. On a CHR (7.25.1) a bridge without MLAG reports `none`, which can be written back, and the peer port can be set before it is a bridge port.
 - A CHR has no `l2mtu` on virtio ports; it's checked in the hardware lab.
+- **Changing an address in place (`set address=`) keeps the old `network`,** so the route stays wrong (CHR, 7.25.1). An address is keyed by `address` and `interface`, so a changed address is always removed and added, never set. Changing a core's addresses also restarts its VRRP: a short failover.
 - `POST /rest/execute` returns HTTP 200 even when the command fails, so the driver checks `ret` every time.
 - Deleting an interface leaves its addresses behind, which is why dependents are removed first.
 - VRRP fields read on a CCR2116 (7.25.2): `name`, `interface`, `vrid`, `version`, `v3-protocol`, `priority`, `interval`, `preemption-mode` (default on). `master` is absent on a backup, whose interface isn't running. IPv4 VRRP, and the defaults on a CHR, still need a capture before the render is trusted.
