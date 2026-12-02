@@ -8,7 +8,7 @@ The network is described in [network/public-vlan-vrrp.md](network/public-vlan-vr
 
 **Principles:**
 - **NetBox holds the full state.** Every value on a device comes from a NetBox object or a named rule ([Intent model](02-intent-model.md)).
-- **v1 is as small as possible.** Everything that isn't v1 lives in [later](later.md), so docs 01–10 describe only what v1 does. The site standard (10) also covers what is still configured by hand.
+- **v1 is as small as possible.** Everything that isn't v1 lives in [later](later.md), so docs 01–11 describe only what v1 does. The site standard (10) also covers what is still configured by hand.
 
 ## Documents
 
@@ -24,6 +24,7 @@ The network is described in [network/public-vlan-vrrp.md](network/public-vlan-vr
 | 8 | [Testing, build plan and risks](08-testing-build-plan-risks.md) | Labs, build order, risks, open questions |
 | 9 | [sharpstack integration](09-sharpstack-integration.md) | Ownership, public VLAN handoff, sharpstack prerequisites |
 | 10 | [Site standard](10-site-standard.md) | Naming, addressing, routing, firewall and services every site follows, and the rules for changing a device |
+| 11 | [Failover tests](11-failover-tests.md) | Proving a site's redundancy, remotely and on site |
 | — | [Proxmox targets](later-proxmox.md) | SDN, node and cluster files: designed, after v1 |
 | — | [Later and phase 2](later.md) | Everything else designed but not in v1 |
 

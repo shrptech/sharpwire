@@ -2,7 +2,7 @@
 
 Dec 1, 2026 · Draft
 
-Everything here is designed but **not built in v1**. The v1 docs (01–10) describe what v1 does; the site standard (10) also covers what's configured by hand. When an item moves into scope, move its text into the v1 doc it belongs to and delete it here.
+Everything here is designed but **not built in v1**. The v1 docs (01–11) describe what v1 does; the site standard (10) also covers what's configured by hand. When an item moves into scope, move its text into the v1 doc it belongs to and delete it here.
 
 ## Later in phase 1
 

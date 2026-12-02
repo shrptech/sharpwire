@@ -232,6 +232,28 @@ Public VLANs are real L2 segments shared by customers, with the gateway on the f
 
 sharpstack owns the per-VM firewall, so this protection is part of its contract with sharpwire ([sharpstack integration](../09-sharpstack-integration.md)).
 
+## Out-of-band access
+
+A small router of its own, the out-of-band gateway (`<site>-oobgw1`, a MikroTik L009 at the first site), is the way in when the in-band network isn't. It isn't a sharpwire target, and it's configured by hand.
+
+- **What it carries:** the operators' WireGuard VPN, the serial consoles of the cores and leafs, the BMC network (`<site>-oob-ipmi`) and an out-of-band mgmt VLAN (`<site>-oob-mgmt`). It has its own uplink, from another provider than the cores where possible, so losing the cores' upstreams doesn't lose it.
+- **Links to the cores:** one routed /127 to each core, on its own port (`ether2` to core A, `ether3` to core B), not over the leafs.
+- **Routing, both ways:**
+  - each core has a static route for the VPN client range (`2001:db8:c0::/48` here) through its link to the gateway, with `check-gateway=ping`, and passes it to the other core over iBGP;
+  - the gateway routes the site's prefixes to core A, with `check-gateway=ping`, and keeps a route through core B at a higher distance;
+  - the gateway blackholes the VPN range itself, so traffic to unused VPN addresses stops there.
+- **Why the iBGP needs `nexthop-choice=force-self`:** with a link down, the core that lost it reaches the VPN only through the other core. Without `force-self`, the other core passes on the route with the gateway's link address as next hop, which the first core can only resolve through another BGP route. RouterOS doesn't resolve that by default, so the route looks active and goes nowhere. Found by taking down one link: the VPN lost everything behind that core ([site standard](../10-site-standard.md#routing)).
+- **Firewall:** as in the [site standard](../10-site-standard.md#firewall). Forward accepts established traffic and drops new traffic from the uplink; a default drop on forward would cut the VPN off from the BMCs.
+- **It can't be changed the way the rest is:**
+  - its device-mode forbids the scheduler, so no rollback can be armed on it;
+  - it has no console behind it.
+
+  Change it only in RouterOS Safe Mode, from a session that stays open, or by hand on site, and never with a change that could affect the ways in (its uplink, its default route, the VPN, its input filter, services, users or certificates) without a second way in ready.
+- **Last resort:** MAC-Telnet from a core over its link (`ether2` or `ether3`), allowed only from those ports. Then on site.
+- **Power:** a second supply as PoE in (`ether1` on the L009), and PoE out off on the uplink port.
+
+Its failover is tested by taking down one core link at a time ([failover tests](../11-failover-tests.md)).
+
 ## Traffic and failures
 
 | Flow | Path |

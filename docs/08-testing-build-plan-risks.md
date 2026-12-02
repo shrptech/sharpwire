@@ -12,6 +12,7 @@ Dec 1, 2026 · Draft
   - render → apply → re-read gives an empty diff;
   - a withheld disarm makes the target revert;
   - VRRP: one master per VLAN and family, takeover when the master stops, no preemption when it returns.
+- **Failover tests** on a site before it carries customers, and after a design change ([failover tests](11-failover-tests.md)).
 - **Physical lab.** CRS hardware for MLAG, LACP, `l2mtu`, the range bridge VLAN row and the VRRP filter. RouterOS upgrades are validated here before a pinned version moves.
 
 Until containerlab is in CI, the CHR lab in `spikes/routeros/` is run by hand.
