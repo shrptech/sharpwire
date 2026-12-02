@@ -19,7 +19,7 @@ def unit() -> configparser.ConfigParser:
 
 
 def test_the_restore_unit_runs_before_networking_and_after_sysctl() -> None:
-    # docs/05-apply-and-rollout.md#proxmox-nodes, tested through a reboot in spikes/node-linux/ (Q3).
+    # docs/later-proxmox.md#apply-nodes, tested through a reboot in spikes/node-linux/ (Q3).
     u = unit()
     assert u["Unit"]["DefaultDependencies"] == "no"
     assert u["Unit"]["RequiresMountsFor"] == "/var/lib/sharpwire"

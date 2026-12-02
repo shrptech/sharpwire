@@ -29,14 +29,14 @@ The network is described in full in the [network doc](network/public-vlan-vrrp.m
 
 | Role | Hardware | Function |
 | --- | --- | --- |
-| Core | 2× CCR2116 | The gateways: VRRP for mgmt and every public VLAN. By hand in v1: upstream eBGP, iBGP between the cores, firewall |
+| Core | 2× CCR2116 | The gateways: VRRP for mgmt and every public VLAN. Upstream eBGP and iBGP between the cores: by hand until build step 6, then from NetBox. The firewall: by hand |
 | Leaf | 2× CRS317 | L2-only MLAG pair, carrying mgmt and the public VLAN range |
 
 Network facts the design relies on:
 - **Public networks are VLANs.** One per public subnet, from the nodes over the leafs to both cores, in the default VRF. Customers are isolated by the PVE firewall.
 - **Mgmt is IPv6-only,** on VLAN 10. Its gateway is VRRP on the cores too.
 - **No EVPN, VRFs or routing on the nodes** until phase 2.
-- **Out-of-band access** through serial console; the API runs in-band on VLAN 10.
+- **Out-of-band access** through serial console and the out-of-band gateway's VPN. The API runs in-band: to a core's loopback, and a leaf's mgmt address on VLAN 10.
 - **Scale:** four RouterOS targets per site.
 
 ## Architecture

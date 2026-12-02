@@ -48,7 +48,7 @@ uv run netbox makemigrations sharpwire_netbox      # after a model change
 uv run netbox migrate && uv run netbox runserver   # a local NetBox with the plugin, on the test config
 ```
 
-The controller's builder tests use a GraphQL snapshot of the network doc's example. To re-capture it after the
+The controller's builder tests use a GraphQL snapshot of the EVPN doc's example (`docs/network/proxmox-evpn-ipv6-underlay.md`). To re-capture it after the
 intent query or the seed changes, seed an empty dev NetBox in its own database and capture from it:
 
 ```sh

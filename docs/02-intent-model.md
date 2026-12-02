@@ -51,7 +51,7 @@ The custom fields `l2mtu`, `mlag_id` and `sharpwire_managed`, and the roles, pla
 
 ## Rules
 
-Fixed shapes and constants in code. Each has one home in code, named after the rule (for RouterOS, `app/drivers/routeros/render.py`). Changing a rule means changing this table and that code together.
+Fixed shapes and constants in code. Each has one home in code, named after the rule (for RouterOS, `app/drivers/routeros/render.py`; the ownership marker in `resources.py`, next to `owned()`). Changing a rule means changing this table and that code together.
 
 ### RouterOS
 
@@ -65,7 +65,7 @@ Fixed shapes and constants in code. Each has one home in code, named after the r
 | Virtual addresses | on the VRRP interface; IPv6 with the mask NetBox has and `advertise=no`. IPv4 as a /32 until the spike says otherwise |
 | BGP connections | `local.address` is always rendered (once BGP comes from NetBox) |
 | Ownership marker | `comment="<text> [sharpwire]"` on every row sharpwire adds, or `comment=sharpwire` when NetBox has no text. The text is the interface's NetBox description (a bridge port's is its bond's, an address's its interface's), and for a bridge VLAN the VLAN's name. Physical ports aren't marked |
-| Port comments | `<device>-<interface>` at the far end of the port's cable in NetBox (through patch panels). A port without exactly one far end keeps the comment it has |
+| Port comments | `<device>-<interface>` at the far end of the port's cable in NetBox (through patch panels). Without exactly one interface at the far end, the port's NetBox description, or empty: a cable removed in NetBox clears the comment. Unmarked, and left out of the stale check's fingerprint |
 | Leaf bridge | `vlan-filtering=yes`; `mlag-peer-port` (on the bridge: 7.25 has no MLAG menu) is the LAG cabled to the other leaf; one bridge VLAN row per VLAN in the LAGs' tagged VLANs, with the bridge itself tagged where the leaf has a VLAN interface |
 | Leaf public range | one bridge VLAN row, `vlan-ids=<first>-<last>` of the public VLAN group, tagged on the peer-link and every edge bond |
 | Leaf bridge ports | `frame-types=admit-only-vlan-tagged`, the peer-link included |

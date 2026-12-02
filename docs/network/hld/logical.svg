@@ -12,8 +12,8 @@
     <text x="650" y="42" font-weight="bold">Core B · VRRP priority 100</text>
     <text x="650" y="62" font-size="11">loopback ::2 · vlan200 .3 / ::3</text>
     <text x="650" y="79" font-size="11">gateways .1 / ::1 while master</text>
-    <text x="450" y="52" font-size="11" fill="#555">iBGP, direct link</text>
-    <text x="450" y="80" font-size="11" fill="#555">(by hand)</text>
+    <text x="450" y="52" font-size="11" fill="#555">iBGP: direct link + VLAN 4000</text>
+    <text x="450" y="80" font-size="11" fill="#555">(by hand until build step 6)</text>
   </g>
   <line x1="370" y1="62" x2="530" y2="62" stroke="#888" stroke-width="2" stroke-dasharray="6 4"/>
   <g stroke-width="2.5">
@@ -31,13 +31,13 @@
   <g text-anchor="middle">
     <text x="165" y="285" font-weight="bold">pve1</text><text x="445" y="285" font-weight="bold">pve2</text><text x="725" y="285" font-weight="bold">pve3 …</text>
     <g font-size="11">
-      <text x="165" y="310">bond0.10 · mgmt ::11</text><text x="445" y="310">bond0.10 · mgmt ::12</text><text x="725" y="310">bond0.10 · mgmt ::13</text>
+      <text x="165" y="310">vmbr0.10 · mgmt ::101</text><text x="445" y="310">vmbr0.10 · mgmt ::102</text><text x="725" y="310">vmbr0.10 · mgmt ::103</text>
       <text x="165" y="332">vmbr0 · VLANs 200–299</text><text x="445" y="332">vmbr0 · VLANs 200–299</text><text x="725" y="332">vmbr0 · VLANs 200–299</text>
       <text x="165" y="354">vnet200 → VMs (untagged)</text><text x="445" y="354">vnet200 → VMs (untagged)</text><text x="725" y="354">vnet200 → VMs (untagged)</text>
     </g>
     <text x="450" y="160" font-size="11" fill="#2c5aa0">VLAN 10 mgmt · 2001:db8:100::/64 · gateway ::1</text>
     <text x="450" y="195" font-size="11" fill="#d35400">VLAN 200 public · 198.51.100.0/26 + 2001:db8:70:200::/64 · gateways .1 / ::1</text>
-    <text x="450" y="420" font-size="11" fill="#555">All VLANs cross the L2-only MLAG leaf pair on the same bonds. Each further public VLAN looks like VLAN 200.</text>
+    <text x="450" y="420" font-size="11" fill="#555">All VLANs, and the core link VLAN 4000, cross the L2-only MLAG leaf pair. Each further public VLAN looks like VLAN 200.</text>
     <text x="450" y="440" font-size="11" fill="#555">No EVPN, VRFs or routing on the nodes in phase 1.</text>
   </g>
 </svg>

@@ -6,14 +6,16 @@ Each driver defines its **managed scope**: what it reads, diffs and may change. 
 
 ## RouterOS (cores and leafs)
 
-**Transport.** RouterOS REST over HTTPS on the mgmt VLAN. Pinned to RouterOS 7.25.
+**Transport.** RouterOS REST over HTTPS: to a core's loopback, and to a leaf's mgmt address. Pinned to RouterOS 7.25.
 
-**Managed scope in v1: the rows sharpwire renders.** In each RouterOS menu sharpwire renders into, it owns the rows its render produces, and marks them on the device: its comment is `sharpwire` or ends in ` [sharpwire]`, after the text from NetBox. A comment that merely contains "sharpwire" doesn't count. A marked row that's no longer rendered (a node removed from NetBox, say) is removed. Unmarked rows in those menus are reported in the plan as **unmanaged** and never changed. A hand-bootstrapped row that matches a rendered natural key is adopted: the plan sets its comment, and warns if that loses a hand-written one. Some live states have no safe plan and stop it until someone fixes them by hand: duplicate rows for a rendered or owned key (an op names a row by key only), and a rendered row needing something another row holds (a port in another bond, say). That leaves room for what v1 configures by hand on the cores: upstream and core-to-core BGP, the firewall and system services. Once those are in NetBox, the scope becomes fully declarative ([later](later.md#core-intent-beyond-v1)).
+**Managed scope in v1: the rows sharpwire renders.** In each RouterOS menu sharpwire renders into, it owns the rows its render produces, and marks them on the device: its comment is `sharpwire` or ends in ` [sharpwire]`, after the text from NetBox. A comment that merely contains "sharpwire" doesn't count. A marked row that's no longer rendered (a node removed from NetBox, say) is removed. Unmarked rows in those menus are reported in the plan as **unmanaged** and never changed. A hand-bootstrapped row that matches a rendered natural key is adopted: the plan sets its comment, and warns if that loses a hand-written one. Some live states have no safe plan and stop it until someone fixes them by hand: duplicate rows for a rendered or owned key (an op names a row by key only), and a rendered row needing something another row holds (a port in another bond, say). That leaves room for what is configured by hand on the cores: upstream and core-to-core BGP (until [build step 6](08-testing-build-plan-risks.md#build-plan)), the firewall and system services. Once those are in NetBox, the scope becomes fully declarative ([later](later.md#core-intent-beyond-v1)).
 
 **Leafs are applied too,** one at a time, once the MLAG spike on real hardware has passed ([build plan](08-testing-build-plan-risks.md#build-plan)). Until then the driver diffs them for drift and refuses to apply.
 
 **What is rendered** comes from the intent and the RouterOS rules in [Intent model](02-intent-model.md#routeros). Cores:
-- ports, the bond to the leafs, and the mgmt and public VLAN interfaces with their addresses;
+- ports, the bond to the leafs, the bridge over it and its VLAN row;
+- the loopback, and the core link: the direct port and the core link VLAN interface, with their addresses;
+- the mgmt and public VLAN interfaces with their addresses;
 - VRRP for mgmt and every public VLAN, with the virtual addresses.
 
 Leafs:
@@ -32,7 +34,7 @@ Leafs:
 
 **Baseline (never removed).** Physical ports, the built-in groups (`read`, `write`, `full`), the sharpwire service account, and dynamic entries. A rendered port missing from the device stops the plan; sharpwire can't create one.
 
-**The diff** (`app/drivers/routeros/diff.py`) compares only the managed fields listed for each menu in `app/drivers/routeros/fields.py`, normalised (booleans, lists, addresses, durations). A field absent from a GET reads as its RouterOS default, and a managed field sharpwire doesn't render for a row is wanted at its default, so a value set by hand shows as drift. Those defaults are RouterOS facts used only to compare, and never sent. Each role reads only its own menus. The plan's fingerprint covers the managed fields of every row in them, including unmanaged rows.
+**The diff** (`app/drivers/routeros/diff.py`) compares only the managed fields listed for each menu in `app/drivers/routeros/fields.py`, normalised (booleans, lists, addresses, durations). A field absent from a GET reads as its RouterOS default, and a managed field sharpwire doesn't render for a row is wanted at its default, so a value set by hand shows as drift. The exception is a port's comment, which is always rendered (its far end, its NetBox description, or empty). Those defaults are RouterOS facts used only to compare, and never sent. Each role reads only its own menus for the diff. Validation and health checks also read the BGP connection and session menus, read only. The plan's fingerprint covers the managed fields of every row in the diffed menus, including unmanaged rows, except a port's comment.
 
 **Reading.** `app/drivers/routeros/client.py` checks the version first, refusing anything outside 7.25.x, then GETs each of the role's menus with `.proplist` set to the managed fields plus `.id`, `.nextid` and `dynamic`. It never writes. The device's certificate is checked against the bootstrap's CA, hostname included.
 
@@ -45,7 +47,7 @@ Leafs:
 - **Boolean fields can be missing from rows just added** (`disabled` on a filter rule): treat missing as the default.
 - **The route menus are slow on a full BGP table** (over a million routes): an unfiltered read, or a search by anything but the exact prefix, can time out and loads the router. A write can time out and still have been stored, so a timeout means unknown, never failed: read the state before anything else.
 - A port's `mtu` and `l2mtu` change flaps that port only (CCR2116, CRS317).
-- There is no `/interface/bridge/mlag` in 7.25: MLAG is set on the bridge (`mlag-peer-port`). Read on a CRS317 on 7.25.2; writing it is still untested.
+- There is no `/interface/bridge/mlag` in 7.25: MLAG is set on the bridge (`mlag-peer-port`). Read on a CRS317 on 7.25.2. On a CHR (7.25.1) a bridge without MLAG reports `none`, which can be written back, and the peer port can be set before it is a bridge port.
 - A CHR has no `l2mtu` on virtio ports; it's checked in the hardware lab.
 - `POST /rest/execute` returns HTTP 200 even when the command fails, so the driver checks `ret` every time.
 - Deleting an interface leaves its addresses behind, which is why dependents are removed first.

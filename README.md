@@ -1,6 +1,6 @@
 # sharpwire
 
-sharpwire keeps MikroTik and Proxmox VE (and, later, VyOS) matching the intent in NetBox. It renders declarative config, detects drift, and applies human-approved plans with a rollback armed on the device.
+sharpwire gets config from NetBox to the network: the MikroTik cores and leafs first, then Proxmox VE (and, later, VyOS). It renders declarative config, detects drift, and applies human-approved plans with a rollback armed on the device.
 
 - Design: [`docs/README.md`](docs/README.md)
 - Working in this repo: [`AGENTS.md`](AGENTS.md)

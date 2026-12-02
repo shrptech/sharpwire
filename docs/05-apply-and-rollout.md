@@ -37,13 +37,13 @@ Whether a rollback fired is read from the marker, never from `run-count`, which 
 Checks run from new connections, over every management path there is, and measure from inside the network: a device's own pings, not only the controller's. BGP sessions are compared by when they started and by their local address, not only by whether they're up, because a session that dropped and came back looks healthy. A drop is watched past BGP's hold time.
 
 1. **Baseline.** Before applying, record the checks below.
-2. **Must pass:** the management path (a new session works; the mgmt address, gateway and default route are unchanged).
+2. **Must pass:** the management path (a new session works; the address sharpwire connects to is unchanged, a core's loopback or a leaf's mgmt address, and so are the mgmt gateway and the default route).
 3. **No regressions:** nothing up in the baseline may go down, except what the plan removes.
 4. **Everything else is reported, not gated.** New sessions the plan adds, and failures that were already there before the apply, appear in the run's result. They don't trigger the rollback. The operator checks new sessions at the end of a procedure.
 
 | Target | Checked |
 | --- | --- |
-| Core | API; bond members; every rendered VRRP interface running, as master or backup; on each VLAN and family exactly one master across the pair; the mgmt gateway answers; the upstream and core-to-core BGP sessions (read only) |
+| Core | API on the loopback; bond members; both core links up; every rendered VRRP interface running, as master or backup; on each VLAN and family exactly one master across the pair; the mgmt gateway answers; the upstream and core-to-core BGP sessions (read only) |
 | Leaf | API; MLAG peer; bond members; bridge VLANs as rendered; both cores' VRRP still agreeing on one master |
 
 The pair checks need the other core, so they read it too. A switched master isn't a failure in itself: with no preemption, it stays switched.
@@ -75,7 +75,7 @@ Each device starts from a minimal hand bootstrap whose mgmt values match NetBox:
 | Device | Bootstrap (by hand) | Then |
 | --- | --- | --- |
 | Leafs | The mgmt path, peer-link and MLAG, per [network doc Step 1](network/public-vlan-vrrp.md#step-1-leafs); the service account, REST over HTTPS | sharpwire adopts it and builds the rest |
-| Cores | `/system reset-configuration no-defaults=yes`, the bond, the mgmt VLAN interface, address and VRRP, the service account, REST over HTTPS. RAs off, upstream, core-to-core BGP and the firewall by hand | sharpwire adopts mgmt and builds the public VLANs |
+| Cores | `/system reset-configuration no-defaults=yes`, the bridge and the bond under it, the loopback, the core link (direct port and VLAN interface, with their /127s), the mgmt VLAN interface with its VRRP and virtual address (no address of its own), the service account, REST over HTTPS. RAs off, the firewall, and upstream and core-to-core BGP (until build step 6) by hand | sharpwire adopts mgmt and builds the public VLANs |
 | Proxmox nodes and SDN | By hand, per [network doc Steps 3 and 4](network/public-vlan-vrrp.md#step-3-nodes) | Not a sharpwire target in v1 |
 
 ## Crash recovery

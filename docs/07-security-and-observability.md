@@ -16,7 +16,7 @@ Target credentials are injected at deploy time as secret files (systemd credenti
 | --- | --- | --- |
 | RouterOS | Local user in a dedicated group | `read`, `write`, `api`, `rest-api`. Verified on RouterOS 7.25.1 to cover all config, the armed rollback and the export. No `policy`, `ssh`, `winbox`, `ftp` or `reboot` |
 
-Targets accept API connections only from the controller's address on the mgmt network.
+The sharpwire account on a target logs in only from the controller's address (the user's `address` on RouterOS). The services themselves are open to the operators' ranges in the [site standard](10-site-standard.md#services).
 
 ## Alerts
 

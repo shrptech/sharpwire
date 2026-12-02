@@ -2,7 +2,7 @@
 """sharpwire-node: the root helper the controller runs on each Proxmox node, through sudo.
 
 It reads the managed host files and the live state the drift check needs, and it owns the node's
-armed rollback (docs/05-apply-and-rollout.md#proxmox-nodes). It holds no rules: what a file should
+armed rollback (docs/later-proxmox.md#apply-nodes). It holds no rules: what a file should
 contain, and whether the node drifted, is decided by the controller from what `read` returns.
 
 Every command prints one JSON object on stdout. Failures exit 1 and print
@@ -38,7 +38,7 @@ from typing import Any, NoReturn, Protocol
 # whose helper is older than the version it supports.
 VERSION = 1
 
-# The managed scope (docs/04-drivers.md#node-targets-host-files). Nothing else is read or written.
+# The managed scope (docs/later-proxmox.md#node-targets-host-files). Nothing else is read or written.
 MANAGED_FILES = (
     "/etc/network/interfaces",
     "/etc/sysctl.d/90-sdn.conf",

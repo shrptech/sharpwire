@@ -457,7 +457,7 @@ def _net_key(net: IPv4Network | IPv6Network) -> tuple[int, int, int]:
 
 
 def _address_key(address: IPv4Interface | IPv6Interface) -> tuple[int, int]:
-    # IPv6 first: the fabric is IPv6-first, and the network doc lists addresses that way.
+    # IPv6 first: the fabric is IPv6-first, and the network docs list addresses that way.
     return (-address.version, int(address.ip))
 
 

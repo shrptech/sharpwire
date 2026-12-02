@@ -18,7 +18,7 @@ The examples use documentation prefixes. Items marked **(verify)** come from doc
 
 | Purpose | Example | Notes |
 | --- | --- | --- |
-| Mgmt, VLAN 10 | 2001:db8:100::/64 | Gateway `::1` (VRRP only: the cores have no address of their own here), nodes `::11`…, leafs `::f1`/`::f2`. MTU 1500 |
+| Mgmt, VLAN 10 | 2001:db8:100::/64 | Gateway `::1` (VRRP only: the cores have no address of their own here), nodes `::101`…, leafs `::21`/`::22` ([site standard](../10-site-standard.md#addressing)). MTU 1500 |
 | Public VLANs | 200–299 | One per VNet. The range is a NetBox VLAN group |
 | Public ranges | 198.51.100.0/24 + 2001:db8:70::/48 | Public subnets are carved from these |
 | VLAN 200 | 198.51.100.0/26 + 2001:db8:70:200::/64 | Gateway `.1`/`::1`, core A `.2`/`::2`, core B `.3`/`::3`. MTU 1500 |
@@ -62,10 +62,10 @@ add bridge=bridge1 vlan-ids=200-299 tagged=bonding1,bonding101,bonding102,bondin
 /interface vlan
 add name=vlan10 interface=bridge1 vlan-id=10
 /ipv6 address
-add address=2001:db8:100::f1/64 interface=vlan10 advertise=no
+add address=2001:db8:100::21/64 interface=vlan10 advertise=no
 ```
 
-Leaf B is identical apart from its mgmt address (`::f2`).
+Leaf B is identical apart from its mgmt address (`::22`).
 
 - **The whole public range is one bridge VLAN row**, so a new public VLAN needs no leaf change. **(verify)** that a range row works with MLAG on CRS hardware.
 - **The peer-link carries every VLAN.** Without it, VMs behind one leaf lose the gateway, and both cores can become VRRP master.
@@ -120,10 +120,10 @@ Core B has loopback `::2`, `::3`/`.3` on VLAN 200 and `priority=100`. The virtua
 - **Mgmt has only the virtual address. Never give a core its own address on a VLAN behind a stateful filter,** for two reasons:
   - the backup would have a connected route, deliver replies that arrive at it straight onto the VLAN, and drop them, because its connection tracking never saw the request. With only the VRRP address, a backup has no connected route and hands the traffic to the master;
   - a connected route on a VLAN interface can be hardware-offloaded, and offloaded traffic skips the firewall. The route on the VRRP interface isn't offloaded, and the forward filter was shown to drop outside traffic to mgmt with offload on.
-- **No preemption** is the rule for what sharpwire renders. The first deployed cores run with preemption on, and differ from it.
+- **No preemption** (decided again Dec 2, 2026). The first deployed cores still run with preemption on, and get `preemption-mode=no` as a planned change.
 - **Public VLANs: open** ([below](#open-questions)). The example gives the cores their own addresses there, which fits stateless filtering only.
 
-Done by hand on the cores, outside what sharpwire renders:
+Done by hand on the cores, outside what sharpwire renders (BGP until [build step 6](../08-testing-build-plan-risks.md#build-plan)):
 
 - **Router advertisements off** (`/ipv6 nd`, whose default row covers all interfaces). Otherwise VMs learn each core's own link-local address as a default router and bypass VRRP.
 - **Firewall:** accept VRRP on `vlan10` and the public VLANs. Add that rule **before** VRRP: a core whose filter drops the advertisements becomes a second master. Filter IPv6 as well as IPv4, input and forward. A new public VLAN needs forward rules for both families.
@@ -141,17 +141,17 @@ Done by hand on the cores, outside what sharpwire renders:
 auto lo
 iface lo inet loopback
 
-auto eno1
-iface eno1 inet manual
+auto nic0
+iface nic0 inet manual
     mtu 9216
 
-auto eno2
-iface eno2 inet manual
+auto nic1
+iface nic1 inet manual
     mtu 9216
 
 auto bond0
 iface bond0 inet manual
-    bond-slaves eno1 eno2
+    bond-slaves nic0 nic1
     bond-mode 802.3ad
     bond-xmit-hash-policy layer3+4
     bond-lacp-rate fast
@@ -171,7 +171,7 @@ iface vmbr0 inet manual
 # VLAN 10: mgmt
 auto vmbr0.10
 iface vmbr0.10 inet6 static
-    address 2001:db8:100::11/64
+    address 2001:db8:100::101/64
     gateway 2001:db8:100::1
     accept_ra 0
     mtu 1500

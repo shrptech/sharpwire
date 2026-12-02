@@ -16,7 +16,7 @@ from app.intent.models import Core, Lag, Leaf, Network, Port, PublicRange, VlanI
 LACP = (("mode", "802.3ad"), ("lacp-rate", "1sec"))
 BOND_HASH = ("transmit-hash-policy", "layer-3-and-4")
 BGP_INSTANCE = "core"
-# BFD: FRR's defaults on the nodes (network doc Step 4c), mirrored on the cores.
+# BFD: FRR's defaults on the nodes (EVPN doc Step 4c), mirrored on the cores.
 BFD = (("min-rx", "300ms"), ("min-tx", "300ms"), ("multiplier", "3"))
 LEAF_FRAME_TYPES = ("frame-types", "admit-only-vlan-tagged")
 UL_OUT, PUB_IN, DEFAULT_OUT = "ul-out", "pub-in", "default-out"
@@ -144,7 +144,7 @@ def render_core(network: Network, core: Core) -> list[Resource]:
                 ("remote.as", str(node.asn)),
                 ("use-bfd", "yes"),
                 # propagate, not default: with default, RouterOS 7.25 sends itself as the next hop and node-to-node
-                # traffic hairpins through the core (network doc Step 4b; spikes/routeros/FINDINGS.md, Q6).
+                # traffic hairpins through the core (EVPN doc Step 4b; spikes/routeros/FINDINGS.md, Q6).
                 ("nexthop-choice", "propagate"),
                 ("input.filter", underlay_in_chain(node.name)),
                 ("output.filter-chain", UL_OUT),

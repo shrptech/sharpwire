@@ -8,7 +8,7 @@ The network is described in [network/public-vlan-vrrp.md](network/public-vlan-vr
 
 **Principles:**
 - **NetBox holds the full state.** Every value on a device comes from a NetBox object or a named rule ([Intent model](02-intent-model.md)).
-- **v1 is as small as possible.** Everything that isn't v1 lives in [later](later.md), so docs 01–09 describe only what v1 does.
+- **v1 is as small as possible.** Everything that isn't v1 lives in [later](later.md), so docs 01–10 describe only what v1 does. The site standard (10) also covers what is still configured by hand.
 
 ## Documents
 

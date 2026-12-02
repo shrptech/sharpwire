@@ -9,7 +9,8 @@ from typing import Literal
 # What a plan op does to one object on a target (docs/03-pipeline-and-validation.md, step 5).
 OpAction = Literal["add", "set", "remove", "move"]
 
-# A target: one thing sharpwire plans for (docs/04-drivers.md). Proxmox kinds arrive with steps 3d to 3f.
+# A target: one thing sharpwire plans for (docs/04-drivers.md). Proxmox kinds arrive with the Proxmox targets
+# (docs/later-proxmox.md).
 TargetKind = Literal["core", "leaf"]
 
 # The Postgres job queue (app/jobs/).

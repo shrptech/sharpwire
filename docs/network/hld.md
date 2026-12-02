@@ -17,7 +17,7 @@ The phase 1 network and sharpwire, the controller that gets its config from NetB
 
 | sharpwire in v1 | By hand in v1 |
 | --- | --- |
-| Cores: bond, mgmt and public VLAN interfaces, addresses, VRRP | Cores: upstream BGP, iBGP between the cores, firewall, RAs off |
+| Cores: bond, bridge, loopback, core link, mgmt and public VLAN interfaces, addresses, VRRP; upstream BGP and iBGP from build step 6 | Cores: upstream BGP and iBGP until build step 6, firewall, RAs off |
 | Leafs: ports, bonds, MLAG, bridge, VLANs, mgmt | Proxmox host networking, SDN and cluster files ([later](../later-proxmox.md)) |
 | | Guests and the per-VM firewall (sharpstack) |
 
@@ -35,6 +35,7 @@ Two CCR2116 cores, two CRS317 leafs and Proxmox VE 9 nodes. Every node and each 
 | --- | --- | --- | --- |
 | 10 | Management: GUI, SSH, API, corosync, migration | Nodes, cores, leafs | `2001:db8:100::1`, VRRP |
 | 200–299 | Public, one per subnet pair | Nodes, cores | `.1`/`::1` of each subnet, VRRP |
+| 4000 | Core link, the second path for iBGP next to the direct cable | Cores, over the leafs' peer-link (L2 only there) | None: a /127 |
 
 Leafs carry the whole public range, so adding a public VLAN changes only NetBox, the cores and SDN.
 
@@ -42,7 +43,7 @@ Leafs carry the whole public range, so adding a public VLAN changes only NetBox,
 
 - **Same VLAN:** across the leafs.
 - **Between VLANs, and outbound:** through the VRRP master.
-- **Inbound:** either core, straight onto the VLAN. Public traffic is asymmetric, so it isn't filtered statefully on the cores.
+- **Inbound:** either core, straight onto the VLAN. Public traffic is asymmetric, so stateful filtering needs care: whether public VLANs get the cores' own addresses and stateless filters is [open](public-vlan-vrrp.md#open-questions).
 
 ## 6. Resilience
 

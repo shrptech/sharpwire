@@ -2,7 +2,7 @@
 
 Dec 1, 2026 · Draft
 
-Everything here is designed but **not built in v1**. The v1 docs (01–09) describe only what v1 does. When an item moves into scope, move its text into the v1 doc it belongs to and delete it here.
+Everything here is designed but **not built in v1**. The v1 docs (01–10) describe what v1 does; the site standard (10) also covers what's configured by hand. When an item moves into scope, move its text into the v1 doc it belongs to and delete it here.
 
 ## Later in phase 1
 
@@ -53,7 +53,7 @@ Upstream ISP sessions, their filters and announced aggregates (from the NetBox B
 
 ## Phase 2: VPC
 
-Postponed Dec 1, 2026, with everything it stands on: the EVPN underlay (VLANs 101/102, loopbacks, node ASNs, BGP and BFD on the cores), the EVPN controller, VRFs and FRR on the nodes, and corosync link1. The design is the [EVPN doc](network/proxmox-evpn-ipv6-underlay.md); the core render for it was built, and is in git history (`6eb8be8`). The public network stays on VLANs and VRRP.
+Postponed Dec 1, 2026, with everything it stands on: the EVPN underlay (VLANs 101/102, loopbacks, node ASNs, BGP and BFD on the cores), the EVPN controller, VRFs and FRR on the nodes, and corosync link1. The design is the [EVPN doc](network/proxmox-evpn-ipv6-underlay.md); the core render for it was built, and is still the code until build steps 2 and 3 replace it. The public network stays on VLANs and VRRP.
 
 ### Network
 

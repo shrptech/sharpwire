@@ -5,9 +5,9 @@ Dec 1, 2026 · Draft
 ## Testing
 
 - **Unit and golden tests.**
-  - Each driver's output is compared with golden files rendered from NetBox-shaped fixtures; the first goldens came from the network doc's examples, in the builder's canonical order (`tests/golden/`).
+  - Each driver's output is compared with golden files rendered from NetBox-shaped fixtures; the first goldens came from the [EVPN doc](network/proxmox-evpn-ipv6-underlay.md)'s examples, in the builder's canonical order (`tests/golden/`).
   - Every cross-target rule has a failing fixture.
-  - The intent builder is tested from a GraphQL snapshot captured from NetBox 4.7.5 with the plugin, seeded with the network doc's example (`tests/fixtures/netbox/`). It must build exactly the hand-written example network, and render the same golden files.
+  - The intent builder is tested from a GraphQL snapshot captured from NetBox 4.7.5 with the plugin, seeded with the EVPN doc's example (`tests/fixtures/netbox/`). It must build exactly the hand-written example network, and render the same golden files.
 - **Containerlab in CI.** Two CHRs act as cores. Every driver change must pass:
   - render → apply → re-read gives an empty diff;
   - a withheld disarm makes the target revert;
@@ -23,11 +23,11 @@ The goal of phase 1 is getting config from NetBox to the MikroTik devices. Drift
 **Done**, for the EVPN design, and kept: the NetBox plugin, the intent builder, the RouterOS render, diff, plan and REST fetch, and targets, plans, alerts, the job queue, reconcile and the JSON API. The node helper (`node/`) is done too, and waits for [Proxmox targets](later-proxmox.md).
 
 1. **Spikes:**
-   - on a CHR pair: IPv4 VRRP (and whether it needs an address on the VLAN interface), the REST defaults, and failover without preemption. **Done on hardware** for IPv6: a backup that takes no traffic, and the firewall on the VRRP route with L3 offload on;
+   - on a CHR pair: IPv4 VRRP (and whether it needs an address on the VLAN interface), the REST defaults, and failover without preemption. `mlag-peer-port` is done on a CHR. **Done on hardware** for IPv6: a backup that takes no traffic, and the firewall on the VRRP route with L3 offload on;
    - on hardware: REST with MLAG, the range bridge VLAN row, the protocol 112 filter, STP edge settings, `l2mtu`;
    - on a PVE node: that the VLAN zone keeps VMs off VLAN 10, which `vmbr0` carries for mgmt.
-2. **Intent rework:** public VLANs, one FHRP group per family, the VLAN group and the core link VLAN in the model, builder, GraphQL query, validation, provisioning and seed; underlay, handoff, ASNs and loopbacks out. Re-capture the NetBox snapshot.
-3. **RouterOS rework:** render the core bridge, VRRP, the loopback and the range row, drop the BGP, BFD and filter rows, extend the mgmt hard guard to VRRP, let it accept a bond added to the leafs' mgmt VLAN row, and add the in-use guard. Re-capture the CHR.
+2. **Intent rework:** public VLANs, one FHRP group per family, the VLAN group, the core bridge, the core loopbacks and both core links in the model, builder, GraphQL query, validation, provisioning and seed; the underlay, handoff, node ASNs and node loopbacks out. Re-capture the NetBox snapshot.
+3. **RouterOS rework:** render the core bridge, VRRP, the loopback and the range row, drop the BGP, BFD and filter rows, extend the mgmt hard guard to VRRP, the loopback and the core links, let it accept a bond added to the leafs' mgmt VLAN row, and add the in-use guard. Re-capture the CHR.
 4. **Cross-target validation**, run continuously against live state.
 5. **Core apply:** the UI with approvals, login, the stale check, armed rollback, serial rollout.
 6. **BGP from NetBox:** upstream and core-to-core sessions with their filters, read from `netbox_bgp`, once core apply is proven ([later](later.md#core-intent-beyond-v1)). Until then they're by hand.
@@ -57,6 +57,7 @@ What follows v1 is in [later](later.md).
 - [ ] Leaf STP priority, ICCP values and the VRRP filter, to be written into the [rules](02-intent-model.md#routeros) when the leafs are first configured.
 - [ ] The cores' certificates name only their cloud DNS names: the driver needs a name override, or certificates that cover the loopbacks.
 - [ ] The network doc's [open questions](network/public-vlan-vrrp.md#open-questions).
+- [ ] A plan that changes BGP next hops re-sends full tables, and the other core takes several minutes to settle: longer than the fixed 5-minute rollback. A longer timer for such plans, before [build step 6](#build-plan).
 - [ ] One operator identity: should sharpstack's platform admins also log in with Kanidm?
 - [ ] A short CLI alias (`swire`?).
 
