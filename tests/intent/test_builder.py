@@ -395,3 +395,37 @@ def test_descriptions_reach_the_intent() -> None:
     link = core.vlan_interface(4000)
     assert link is not None and link.description == "s1-infra-link-core1-core2"
     assert core.lag.description == "s1-leaf1-leaf2"
+
+
+def test_a_loopback_off_lo_is_reported() -> None:
+    s = snapshot()
+    interface(s, "core-a", "lo")["name"] = "loopback0"
+    assert "core-a: move its loopback 2001:db8:ff::1/128 to the interface lo." in problems(s)
+
+
+def test_a_lag_with_an_untagged_vlan_is_reported() -> None:
+    s = snapshot()
+    interface(s, "leaf-a", "bonding101")["untagged_vlan"] = interface(s, "core-a", "vlan200")["untagged_vlan"]
+    assert any("remove the untagged VLAN from LAG bonding101" in p for p in problems(s))
+
+
+def test_a_node_that_isnt_active_is_still_a_far_end() -> None:
+    s = snapshot()
+    device(s, "pve3")["status"] = "offline"
+    network = build_network(s)
+    assert [n.name for n in network.nodes] == ["pve1", "pve2", "pve3"]
+
+
+def test_a_core_that_isnt_active_isnt_planned() -> None:
+    s = snapshot()
+    device(s, "core-b")["status"] = "planned"
+    # core-b drops out, so core-a's direct cable leads to no core sharpwire plans.
+    assert "core-a: a core needs exactly one port cabled to the other core, found none." in problems(s)
+
+
+def test_a_port_disabled_in_netbox_is_disabled_on_the_device() -> None:
+    s = snapshot()
+    _sfp1(s)["enabled"] = False
+    network = build_network(s)
+    rendered = to_rsc(render_leaf(network, network.leafs[0]))
+    assert "set [find name=sfp-sfpplus1] l2mtu=9500 mtu=9216 comment=pve1-nic0 disabled=yes" in rendered

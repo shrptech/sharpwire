@@ -40,6 +40,8 @@ def _ports(ports: tuple[Port, ...]) -> list[Resource]:
             ("l2mtu", str(p.l2mtu)),
             ("mtu", str(p.mtu)),
             ("comment", port_comment(p)),
+            # Rule: a port NetBox has disabled is disabled; an enabled one is wanted at the default, enabled.
+            *((("disabled", "yes"),) if not p.enabled else ()),
         )
         for p in ports
     ]

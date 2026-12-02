@@ -218,3 +218,68 @@ def test_every_problem_is_its_own_line() -> None:
     lines = str(exc.value.errors()[0]["msg"]).splitlines()
     assert any("vlan10 has an address" in line for line in lines)
     assert any("outside the public VLAN group's range" in line for line in lines)
+
+
+# --- Rules added after the branch review -------------------------------------------------------------------------
+
+
+def test_each_leaf_needs_a_bond_to_each_core() -> None:
+    leafs = tuple(
+        leaf.model_copy(update={"bonds": tuple(b for b in leaf.bonds if b.name != "bonding11")}) for leaf in LEAFS
+    )
+    _rejected("Leaf leaf-a needs exactly one bond to core-a; it has none", leafs=leafs)
+
+
+def test_a_core_bond_must_reach_both_leafs() -> None:
+    lag = CORES[0].lag.model_copy(update={"members": CORES[0].lag.members[:1]})
+    _rejected("must have a member cabled to each leaf .* it reaches leaf-a", cores=_core_a(lag=lag))
+
+
+def test_a_virtual_address_needs_the_subnets_mask() -> None:
+    _rejected(
+        r"address 198.51.100.1/32 must have the subnet's mask: 198.51.100.1/26",
+        fabric=_fabric(gateways=_gateways(1, virtual=IPv4Interface("198.51.100.1/32"))),
+    )
+
+
+def test_a_leaf_needs_an_active_mgmt_address() -> None:
+    leaf_a, leaf_b = LEAFS
+    mgmt = leaf_a.mgmt.model_copy(update={"addresses": ()})
+    _rejected("vlan10 needs an active IPv6 address", leafs=(leaf_a.model_copy(update={"mgmt": mgmt}), leaf_b))
+
+
+def test_mlag_ids_are_unique_on_a_leaf() -> None:
+    leafs = tuple(
+        leaf.model_copy(
+            update={
+                "bonds": tuple(
+                    b.model_copy(update={"mlag_id": 101}) if b.name == "bonding102" else b for b in leaf.bonds
+                )
+            }
+        )
+        for leaf in LEAFS
+    )
+    _rejected("uses mlag-id 101 on 2 bonds", leafs=leafs)
+
+
+def test_mtus_fit_their_bond_and_l2mtu() -> None:
+    ifaces = _vlan_iface(CORES[0], 200, mtu=9999)
+    _rejected("vlan200 has MTU 9999, larger than its bond's 9216", cores=_core_a(vlan_interfaces=ifaces))
+    port = CORES[0].direct.port.model_copy(update={"l2mtu": 1500})
+    _rejected(
+        "port sfp-sfpplus4 needs l2mtu of at least 9220",
+        cores=_core_a(direct=CORES[0].direct.model_copy(update={"port": port})),
+    )
+
+
+def test_a_core_address_on_a_public_vlan_without_a_subnet_is_rejected() -> None:
+    bare = FABRIC.vlans[1].model_copy(update={"vlan_id": 201, "name": "lab-public-201", "prefixes": ()})
+    ifaces = (
+        *CORES[0].vlan_interfaces,
+        VlanInterface(name="vlan201", vlan_id=201, addresses=(IPv4Interface("203.0.113.1/24"),)),
+    )
+    _rejected(
+        "vlan201 has an address of its own on VLAN 201, which has no subnet",
+        fabric=_fabric(vlans=(*FABRIC.vlans, bare)),
+        cores=_core_a(vlan_interfaces=ifaces),
+    )

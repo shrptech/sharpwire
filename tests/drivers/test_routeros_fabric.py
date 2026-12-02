@@ -142,5 +142,27 @@ def test_a_new_gateway_goes_to_the_higher_priority_core_first() -> None:
     live["ipv6/address"] = [r for r in live["ipv6/address"] if r["interface"] != "vrrp200-v6"]
     draft = plan_core(NETWORK, NETWORK.cores[1], live)
     assert [w.message for w in draft.warnings if w.code == "core_order"] == [
-        "core-b: apply core-a's plan first (core-a has the higher priority for vrrp200-v6), then this one."
+        "core-b: make sure core-a has vrrp200-v6 first: it has the higher priority."
     ]
+
+
+def test_a_disabled_bgp_connection_neither_alerts_nor_guards() -> None:
+    live = fabric()
+    live["core-b"]["routing/bgp/connection"].append({".id": "*3", "name": "old", "disabled": "true"})
+    assert live_problems(NETWORK, live)["bgp-local-address"] == []
+
+
+def test_a_transit_vlan_off_the_bridge_isnt_the_leafs_to_carry() -> None:
+    live = fabric()
+    live["core-a"]["interface/vlan"].append(
+        {".id": "*91", "name": "transit", "interface": "sfp-sfpplus3", "vlan-id": "3000"}
+    )
+    assert live_problems(NETWORK, live)["leaf-vlans"] == []
+
+
+def test_a_gateway_vlans_address_change_on_the_master_advises_the_backup_first() -> None:
+    live = fabric()["core-a"]
+    row(live, "ip/address", interface="vlan200")["address"] = "169.254.100.9/32"
+    draft = plan_core(NETWORK, NETWORK.cores[0], live)
+    message = next(w.message for w in draft.warnings if w.code == "core_order")
+    assert "core-a is master of vrrp200-v4 now" in message and "vrrp200-v6" in message

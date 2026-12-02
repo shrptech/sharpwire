@@ -29,6 +29,7 @@ moves with its adds, then removes in reverse dependency order (dependents first)
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from ipaddress import ip_interface
 from itertools import count
 
 from app.drivers.routeros.fields import FIELDS, Field, normalise
@@ -176,7 +177,33 @@ def _conflicts(path: str, wants: list[Resource], rows: list[LiveRow]) -> list[st
                     f"VLAN {desired['vlan-id']} on {desired['interface']} is {row.get('name')} on the device, but "
                     f"{desired['name']} in NetBox. Rename it by hand first."
                 )
+            elif path == "interface/vrrp" and all(
+                _compared(path, row, f) == _compared(path, desired, f) for f in ("interface", "vrid", "v3-protocol")
+            ):
+                problems.append(
+                    f"VRID {desired['vrid']} ({desired.get('v3-protocol', 'ipv4')}) on {desired['interface']} is "
+                    f"{row.get('name')} on the device, but {desired['name']} in NetBox. Two would fight over the "
+                    "gateway: rename or remove it by hand first."
+                )
+            elif (
+                path in ("ip/address", "ipv6/address")
+                and row.get("dynamic") != "true"
+                and row.get("interface") != desired.get("interface")
+                and _same_ip(row.get("address"), desired.get("address"))
+            ):
+                problems.append(
+                    f"{desired['address']} is on {row.get('interface')} on the device, but NetBox puts it on "
+                    f"{desired['interface']}. Remove it there by hand first."
+                )
     return problems
+
+
+def _same_ip(a: str | None, b: str | None) -> bool:
+    """The same host address, whatever the masks."""
+    try:
+        return a is not None and b is not None and ip_interface(a).ip == ip_interface(b).ip
+    except ValueError:
+        return False
 
 
 def _managed(path: str, values: Mapping[str, str]) -> dict[str, str | None]:

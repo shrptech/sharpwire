@@ -45,6 +45,15 @@ async def record(session: AsyncSession, target: Target, draft: PlanDraft, netbox
     digest = plan_hash(target.name, draft)
     if current is not None and current.hash == digest:
         current.last_seen_at = now
+        # The same ops on the same device, but what the guards and warnings see may have moved (NetBox's addresses
+        # in use, the BGP connections, which core is master): the plan shows what's true now.
+        violations = list(draft.guard_violations)
+        if violations and not current.guard_violations and current.status == "approved":
+            # An approval was for a plan that passed the guards: it doesn't carry over to one that doesn't.
+            current.status, current.decided_by, current.decided_at = "open", None, None
+            current.apply_requested_by, current.apply_requested_at = None, None
+        current.guard_violations = violations
+        current.warnings = [w.model_dump() for w in draft.warnings]
         return current
     if current is not None:
         current.status = "superseded"

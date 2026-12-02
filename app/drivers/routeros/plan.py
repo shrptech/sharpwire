@@ -25,7 +25,7 @@ import hashlib
 import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from ipaddress import IPv4Address, IPv6Address, ip_interface
+from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_interface
 
 from app.drivers.routeros import diff as routeros_diff
 from app.drivers.routeros.diff import MENUS, LiveState
@@ -284,12 +284,26 @@ def _gateway_warnings(target: str, ops: Sequence[Op]) -> list[PlanWarning]:
 type Address = IPv4Address | IPv6Address
 
 
+def _covered(net: IPv4Network | IPv6Network, by: Iterable[IPv4Network | IPv6Network]) -> bool:
+    return any(net.version == other.version and net.subnet_of(other) for other in by)  # type: ignore[arg-type]
+
+
+def _range(vlan_ids: str) -> set[int]:
+    return _vlan_ids(vlan_ids)
+
+
 def _in_use_violations(
-    target: str, ops: Sequence[Op], live: LiveState, in_use: Sequence[Address], *, leaf: bool = False
+    target: str,
+    ops: Sequence[Op],
+    live: LiveState,
+    in_use: Sequence[Address],
+    *,
+    public_ranges: Sequence[IPv4Network | IPv6Network] = (),
+    leaf: bool = False,
 ) -> list[str]:
-    """Removing a public subnet's gateway, or the leafs' public range, while NetBox has addresses in use there."""
-    if not in_use:
-        return []
+    """Removing a public subnet's gateway, or narrowing the leafs' public range, while NetBox has addresses in use
+    there. Growing a subnet or widening the range isn't removing anything. A gateway outside every public range NetBox
+    still has can't be checked at all, so removing it is refused too."""
     added = {ip_interface(op.key["address"]).network for op in ops if op.action == "add" and op.path in ADDRESS_MENUS}
     removed_ifaces = {
         op.key["name"] for op in ops if op.action == "remove" and op.path in ("interface/vlan", "interface/vrrp")
@@ -297,31 +311,49 @@ def _in_use_violations(
     vrrp_on = {
         r.get("name") for r in routeros_diff.live_rows(live, "interface/vrrp") if r.get("interface") in removed_ifaces
     }
-    doomed = {
-        ip_interface(op.key["address"]).network for op in ops if op.action == "remove" and op.path in ADDRESS_MENUS
-    }
+    gateways = {r.get("name") for r in routeros_diff.live_rows(live, "interface/vrrp")}
+    doomed: dict[IPv4Network | IPv6Network, bool] = {}  # network -> whether it's a gateway's
+    for op in ops:
+        if op.action == "remove" and op.path in ADDRESS_MENUS:
+            doomed[ip_interface(op.key["address"]).network] = op.key.get("interface") in gateways
     for path in ADDRESS_MENUS:
         for r in routeros_diff.live_rows(live, path):
             if r.get("interface") in removed_ifaces | vrrp_on and r.get("address"):
-                doomed.add(ip_interface(r["address"]).network)
+                doomed[ip_interface(r["address"]).network] = r.get("interface") in gateways
     violations = []
-    for net in sorted(doomed - added, key=str):
+    for net, gateway in sorted(doomed.items(), key=lambda item: str(item[0])):
+        if net.prefixlen == net.max_prefixlen or _covered(net, added):
+            continue
         used = [a for a in in_use if a in net]
-        if used and net.prefixlen < net.max_prefixlen:
+        if used:
             violations.append(
                 f"{target}: the plan removes the gateway of {net}, which NetBox still has {len(used)} addresses in "
                 f"({used[0]} first). Remove those first, or put the subnet back in NetBox."
             )
-    if leaf:
-        # The public range is the one bridge VLAN row that is a range. A narrower range is a new row.
+        elif gateway and not net.is_link_local and not _covered(net, public_ranges):
+            violations.append(
+                f"{target}: the plan removes the gateway of {net}, outside every public range NetBox has, so whether "
+                "addresses are still in use there can't be checked. Put the range back in NetBox, or remove the "
+                "gateway by hand once nothing uses it."
+            )
+    if leaf and in_use:
+        # The public range is the one bridge VLAN row that is a range. A wider row replacing it removes nothing.
+        kept = [
+            _range(op.key.get("vlan-ids") or "")
+            for op in ops
+            if op.path == "interface/bridge/vlan" and op.action == "add"
+        ]
         for op in ops:
             removed = op.action == "remove" or op.fields.get("disabled") in ("yes", "true")
             vlans = op.key.get("vlan-ids") or ""
-            if op.path == "interface/bridge/vlan" and "-" in vlans and removed:
-                violations.append(
-                    f"{target}: the plan removes the public VLAN range {vlans}, while NetBox has "
-                    f"{len(in_use)} public addresses in use. Remove those first, or put the range back in NetBox."
-                )
+            if op.path != "interface/bridge/vlan" or "-" not in vlans or not removed:
+                continue
+            if op.action == "remove" and any(_range(vlans) <= other for other in kept):
+                continue
+            violations.append(
+                f"{target}: the plan removes or narrows the public VLAN range {vlans}, while NetBox has "
+                f"{len(in_use)} public addresses in use. Remove those first, or put the range back in NetBox."
+            )
     return violations
 
 
@@ -363,12 +395,13 @@ def _draft(
     carriers: set[str] | None = None,
     core: CorePath | None = None,
     in_use: Sequence[Address] = (),
+    public_ranges: Sequence[IPv4Network | IPv6Network] = (),
     leaf: bool = False,
 ) -> tuple[PlanDraft, list[Op]]:
     result = routeros_diff.diff(desired, live, menus)
     ops = list(result.ops)
     violations, warnings = _mgmt_checks(target, ops, mgmt_path(desired, live, mgmt, mgmt_vlan_id, carriers), core)
-    violations += _in_use_violations(target, ops, live, in_use, leaf=leaf)
+    violations += _in_use_violations(target, ops, live, in_use, public_ranges=public_ranges, leaf=leaf)
     warnings += _gateway_warnings(target, ops)
     warnings += _comment_warnings(target, ops)
     draft = PlanDraft(
@@ -396,7 +429,15 @@ def plan_core(network: Network, core: Core, live: LiveState) -> PlanDraft:
     )
     desired = render_core(network, core)
     draft, ops = _draft(
-        core.name, desired, live, CORE_MENUS, mgmt.name, f.mgmt_vlan_id, core=path, in_use=f.public_addresses_in_use
+        core.name,
+        desired,
+        live,
+        CORE_MENUS,
+        mgmt.name,
+        f.mgmt_vlan_id,
+        core=path,
+        in_use=f.public_addresses_in_use,
+        public_ranges=f.public_ranges,
     )
     order = _order_warning(network, core, ops, live)
     if order is not None:
@@ -421,31 +462,46 @@ def _order_warning(network: Network, core: Core, ops: Sequence[Op], live: LiveSt
     masters = {r.get("name") for r in routeros_diff.live_rows(live, "interface/vrrp") if r.get("master") == "true"}
     changed: set[str] = set()
     added: set[str] = set()
+    # A gateway also restarts when its VLAN interface's addresses or MTU change (docs/04-drivers.md).
+    on_vlan: dict[str, set[str]] = {}
+    for r in routeros_diff.live_rows(live, "interface/vrrp"):
+        on_vlan.setdefault(r.get("interface") or "", set()).add(r.get("name") or "")
     for op in ops:
         if _adoption_only(op):
             continue
         if op.path == "interface/vrrp":
             (added if op.action == "add" else changed).add(op.key["name"])
         elif op.path in ADDRESS_MENUS and op.action != "add":
-            changed |= {i for i in _interface_of(op) if i and i.startswith("vrrp")}
-    reasons = [f"{core.name} is master of {name} now" for name in sorted(changed & masters)]
+            for i in _interface_of(op):
+                changed |= {i} if i and i.startswith("vrrp") else on_vlan.get(i or "", set())
+        elif op.path == "interface/vlan" and op.action == "set":
+            changed |= on_vlan.get(op.key.get("name", ""), set())
+    first = [f"{core.name} is master of {name} now" for name in sorted(changed & masters)]
+    higher = []
     for name in sorted(added):
         gateway = vrrp.get(name)
         mine, theirs = (gateway.member(core.name), gateway.member(other.name)) if gateway else (None, None)
         if mine is not None and theirs is not None and theirs.priority > mine.priority:
-            reasons.append(f"{other.name} has the higher priority for {name}")
-    if not reasons:
+            higher.append(name)
+    if not first and not higher:
         return None
-    return PlanWarning(
-        code="core_order",
-        message=f"{core.name}: apply {other.name}'s plan first ({'; '.join(reasons)}), then this one.",
-    )
+    parts = []
+    if first:
+        parts.append(f"apply {other.name}'s plan first ({'; '.join(first)}), then this one")
+    if higher:
+        # This core can't see whether the other has the new gateway yet: say what must be true.
+        parts.append(f"make sure {other.name} has {', '.join(higher)} first: it has the higher priority")
+    return PlanWarning(code="core_order", message=f"{core.name}: {'; and '.join(parts)}.")
 
 
 def plan_leaf(network: Network, leaf: Leaf, live: LiveState) -> PlanDraft:
     desired = render_leaf(network, leaf)
-    # Only the peer-link and the bonds to the cores carry the session; a node's bond doesn't.
+    # Only the peer-link and the bonds to the cores carry the session; a node's bond doesn't. A bond the device has
+    # on the core link VLAN goes to a core whatever NetBox says now, so removing it is guarded too.
     carriers = {leaf.peer_link.name} | {b.name for b in leaf.bonds if b.peer in network.core_by_name}
+    for r in routeros_diff.live_rows(live, "interface/bridge/vlan"):
+        if r.get("bridge") == leaf.bridge and network.fabric.core_link_vlan_id in _vlan_ids(r.get("vlan-ids")):
+            carriers |= _names(r.get("tagged")) - {leaf.bridge}
     draft, ops = _draft(
         leaf.name,
         desired,

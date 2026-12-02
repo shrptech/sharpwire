@@ -38,8 +38,9 @@ _ACTIVE = "status: {exact: STATUS_ACTIVE}"
 
 LIST_QUERIES = {
     "device_list": f"""
-  device_list(filters: {{role: {{slug: {{in_list: {_strings(DEVICE_ROLES)}}}}}, {_ACTIVE}, {_TAGGED}}}, {{page}}) {{
+  device_list(filters: {{role: {{slug: {{in_list: {_strings(DEVICE_ROLES)}}}}}, {_TAGGED}}}, {{page}}) {{
     name
+    status
     role {{ slug }}
     platform {{ slug }}
     custom_fields
@@ -50,6 +51,7 @@ LIST_QUERIES = {
       type
       mtu
       mode
+      enabled
       custom_fields
       lag {{ name }}
       parent {{ name }}

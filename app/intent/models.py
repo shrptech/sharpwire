@@ -133,7 +133,7 @@ class Fabric(_Frozen):
 
 
 class Port(_Frozen):
-    """A physical interface: NetBox `mtu`, the `l2mtu` custom field and the description.
+    """A physical interface: NetBox `mtu`, `enabled`, the `l2mtu` custom field and the description.
 
     `far_device` and `far_port` are the other end of its cable, empty when there isn't exactly one.
     """
@@ -144,6 +144,8 @@ class Port(_Frozen):
     description: str = ""
     far_device: str = ""
     far_port: str = ""
+    # NetBox's `enabled`: a port disabled in NetBox is disabled on the device.
+    enabled: bool = True
 
 
 class Lag(_Frozen):
@@ -339,8 +341,27 @@ class Network(_Frozen):
                 errors.append(f"Core {c.name}'s direct link {c.direct.port.name} must be cabled to {others[0].name}.")
             if not any(a.version == 6 for a in c.direct.addresses):
                 errors.append(f"Core {c.name}'s direct link {c.direct.port.name} needs an IPv6 address.")
-            if c.lag.peer is not None and c.lag.peer not in {lf.name for lf in self.leafs}:
-                errors.append(f"Core {c.name}'s {c.lag.name} must connect to the leafs.")
+            reached = {p.far_device for p in c.lag.members}
+            leaf_names = {lf.name for lf in self.leafs}
+            if reached != leaf_names:
+                errors.append(
+                    f"Core {c.name}'s {c.lag.name} must have a member cabled to each leaf "
+                    f"({', '.join(sorted(leaf_names))}); it reaches {', '.join(sorted(reached - {''})) or 'none'}."
+                )
+            for p in (*c.lag.members, c.direct.port):
+                if p.l2mtu < p.mtu + 4:
+                    errors.append(f"Core {c.name} port {p.name} needs l2mtu of at least {p.mtu + 4}.")
+            for iface in c.vlan_interfaces:
+                if iface.mtu is not None and iface.mtu > c.lag.mtu:
+                    errors.append(
+                        f"Core {c.name}'s {iface.name} has MTU {iface.mtu}, larger than its bond's {c.lag.mtu}."
+                    )
+                on = f.vlan_by_id.get(iface.vlan_id)
+                if on is not None and on.role == "public" and not on.prefixes and iface.addresses:
+                    errors.append(
+                        f"Core {c.name}'s {iface.name} has an address of its own on VLAN {iface.vlan_id}, which has "
+                        "no subnet. Remove it: the gateway is the VRRP address only."
+                    )
             if set(c.lag.tagged_vlans) != {f.mgmt_vlan_id, f.core_link_vlan_id}:
                 expected = sorted({f.mgmt_vlan_id, f.core_link_vlan_id})
                 errors.append(
@@ -396,6 +417,12 @@ class Network(_Frozen):
                 )
             elif g.virtual.ip not in subnet:
                 errors.append(f"FHRP group {g.name}'s address {g.virtual.ip} isn't inside {subnet}.")
+            elif g.virtual.network != subnet:
+                # Without the subnet's mask the master has no route onto the VLAN (spikes/routeros/FINDINGS.md).
+                errors.append(
+                    f"FHRP group {g.name}'s address {g.virtual} must have the subnet's mask: "
+                    f"{g.virtual.ip}/{subnet.prefixlen}."
+                )
             if g.virtual.ip in device_addresses:
                 errors.append(f"FHRP group {g.name}'s address {g.virtual.ip} is also assigned to a device.")
             if not 1 <= g.vrid <= 255:
@@ -453,6 +480,21 @@ class Network(_Frozen):
         for leaf in self.leafs:
             if leaf.mgmt.vlan_id != mgmt:
                 errors.append(f"Leaf {leaf.name}'s {leaf.mgmt.name} must be on mgmt VLAN {mgmt}.")
+            if leaf.mgmt.address(6) is None:
+                errors.append(
+                    f"Leaf {leaf.name}'s {leaf.mgmt.name} needs an active IPv6 address: sharpwire reaches it there."
+                )
+            # Every leaf carries every core: a leaf without its bond to a core leaves that core without mgmt and VLANs.
+            for core in self.cores:
+                to_core = [bd.name for bd in leaf.bonds if bd.peer == core.name]
+                if len(to_core) != 1:
+                    has = ", ".join(to_core) or "none"
+                    errors.append(f"Leaf {leaf.name} needs exactly one bond to {core.name}; it has {has}.")
+            for mlag_id, count in Counter(bd.mlag_id for bd in leaf.bonds if bd.mlag_id is not None).items():
+                if count > 1:
+                    errors.append(f"Leaf {leaf.name} uses mlag-id {mlag_id} on {count} bonds. Each bond needs its own.")
+            if leaf.mgmt.mtu is not None and leaf.mgmt.mtu > leaf.peer_link.mtu:
+                errors.append(f"Leaf {leaf.name}'s {leaf.mgmt.name} has MTU {leaf.mgmt.mtu}, larger than its bonds'.")
             for bd in leaf.bonds:
                 if bd.mlag_id is None:
                     errors.append(f"Leaf {leaf.name} bond {bd.name} has no mlag-id.")

@@ -45,8 +45,9 @@ async def test_reads_every_list_page_by_page_with_a_bearer_token() -> None:
 def test_every_list_reads_only_fabric_objects() -> None:
     for key, query in LIST_QUERIES.items():
         assert 'tags: {slug: {exact: "sharpwire-managed"}}' in query, key
-        # VLAN groups, FHRP groups and their assignments have no status in NetBox.
-        if key not in ("vlan_group_list", "fhrp_group_list", "fhrp_assignments"):
+        # VLAN groups, FHRP groups and their assignments have no status in NetBox. Devices of every status are read:
+        # a node that isn't active is still the far end of its leaf bonds (the builder keeps only active routers).
+        if key not in ("vlan_group_list", "fhrp_group_list", "fhrp_assignments", "device_list"):
             assert "status: {exact: STATUS_ACTIVE}" in query, key
     assert f"limit: {PAGE_SIZE}" in LIST_QUERIES["device_list"].replace("{page}", f"limit: {PAGE_SIZE}")
 

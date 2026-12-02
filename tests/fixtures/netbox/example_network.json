@@ -17,6 +17,7 @@
             "mlag_id": null
           },
           "description": "lab-leaf1-leaf2",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -44,6 +45,7 @@
             "mlag_id": null
           },
           "description": "bridge",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": null,
@@ -62,6 +64,7 @@
             "mlag_id": null
           },
           "description": "core-a-loopback",
+          "enabled": true,
           "ip_addresses": [
             {
               "address": "2001:db8:ff::1/128",
@@ -93,6 +96,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding1"
@@ -120,6 +124,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding1"
@@ -147,6 +152,7 @@
             "mlag_id": null
           },
           "description": "lab-infra-link-core-a-core-b-direct",
+          "enabled": true,
           "ip_addresses": [
             {
               "address": "2001:db8:10:1::/127",
@@ -171,6 +177,7 @@
             "mlag_id": null
           },
           "description": "lab-infra-mgmt",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "access",
@@ -194,6 +201,7 @@
             "mlag_id": null
           },
           "description": "lab-public-200",
+          "enabled": true,
           "ip_addresses": [
             {
               "address": "169.254.100.1/32",
@@ -223,6 +231,7 @@
             "mlag_id": null
           },
           "description": "lab-infra-link-core-a-core-b",
+          "enabled": true,
           "ip_addresses": [
             {
               "address": "2001:db8:10::/127",
@@ -254,7 +263,8 @@
       },
       "role": {
         "slug": "core"
-      }
+      },
+      "status": "active"
     },
     {
       "custom_fields": {
@@ -273,6 +283,7 @@
             "mlag_id": null
           },
           "description": "lab-leaf1-leaf2",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -300,6 +311,7 @@
             "mlag_id": null
           },
           "description": "bridge",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": null,
@@ -318,6 +330,7 @@
             "mlag_id": null
           },
           "description": "core-b-loopback",
+          "enabled": true,
           "ip_addresses": [
             {
               "address": "2001:db8:ff::2/128",
@@ -349,6 +362,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding1"
@@ -376,6 +390,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding1"
@@ -403,6 +418,7 @@
             "mlag_id": null
           },
           "description": "lab-infra-link-core-a-core-b-direct",
+          "enabled": true,
           "ip_addresses": [
             {
               "address": "2001:db8:10:1::1/127",
@@ -427,6 +443,7 @@
             "mlag_id": null
           },
           "description": "lab-infra-mgmt",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "access",
@@ -450,6 +467,7 @@
             "mlag_id": null
           },
           "description": "lab-public-200",
+          "enabled": true,
           "ip_addresses": [
             {
               "address": "169.254.100.2/32",
@@ -479,6 +497,7 @@
             "mlag_id": null
           },
           "description": "lab-infra-link-core-a-core-b",
+          "enabled": true,
           "ip_addresses": [
             {
               "address": "2001:db8:10::1/127",
@@ -510,7 +529,8 @@
       },
       "role": {
         "slug": "core"
-      }
+      },
+      "status": "active"
     },
     {
       "custom_fields": {
@@ -527,6 +547,7 @@
             "mlag_id": null
           },
           "description": "leaf-b-bonding1",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -554,6 +575,7 @@
             "mlag_id": 11
           },
           "description": "core-a-bonding1",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -581,6 +603,7 @@
             "mlag_id": 12
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -608,6 +631,7 @@
             "mlag_id": 101
           },
           "description": "pve1-bond0",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -631,6 +655,7 @@
             "mlag_id": 102
           },
           "description": "pve2-bond0",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -654,6 +679,7 @@
             "mlag_id": 103
           },
           "description": "pve3-bond0",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -677,6 +703,7 @@
             "mlag_id": null
           },
           "description": "bridge",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": null,
@@ -702,6 +729,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding101"
@@ -729,6 +757,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding102"
@@ -756,6 +785,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding103"
@@ -783,6 +813,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding11"
@@ -810,6 +841,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding12"
@@ -837,6 +869,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding1"
@@ -864,6 +897,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding1"
@@ -884,6 +918,7 @@
             "mlag_id": null
           },
           "description": "lab-infra-mgmt",
+          "enabled": true,
           "ip_addresses": [
             {
               "address": "2001:db8:100::21/64",
@@ -915,7 +950,8 @@
       },
       "role": {
         "slug": "leaf"
-      }
+      },
+      "status": "active"
     },
     {
       "custom_fields": {
@@ -932,6 +968,7 @@
             "mlag_id": null
           },
           "description": "leaf-a-bonding1",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -959,6 +996,7 @@
             "mlag_id": 11
           },
           "description": "core-a-bonding1",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -986,6 +1024,7 @@
             "mlag_id": 12
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1013,6 +1052,7 @@
             "mlag_id": 101
           },
           "description": "pve1-bond0",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1036,6 +1076,7 @@
             "mlag_id": 102
           },
           "description": "pve2-bond0",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1059,6 +1100,7 @@
             "mlag_id": 103
           },
           "description": "pve3-bond0",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1082,6 +1124,7 @@
             "mlag_id": null
           },
           "description": "bridge",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": null,
@@ -1107,6 +1150,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding101"
@@ -1134,6 +1178,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding102"
@@ -1161,6 +1206,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding103"
@@ -1188,6 +1234,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding11"
@@ -1215,6 +1262,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding12"
@@ -1242,6 +1290,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding1"
@@ -1269,6 +1318,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bonding1"
@@ -1289,6 +1339,7 @@
             "mlag_id": null
           },
           "description": "lab-infra-mgmt",
+          "enabled": true,
           "ip_addresses": [
             {
               "address": "2001:db8:100::22/64",
@@ -1320,7 +1371,8 @@
       },
       "role": {
         "slug": "leaf"
-      }
+      },
+      "status": "active"
     },
     {
       "custom_fields": {
@@ -1337,6 +1389,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1367,6 +1420,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bond0"
@@ -1394,6 +1448,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bond0"
@@ -1414,6 +1469,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": null,
@@ -1432,6 +1488,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [
             {
               "address": "2001:db8:100::101/64",
@@ -1459,7 +1516,8 @@
       "primary_ip6": null,
       "role": {
         "slug": "pve-node"
-      }
+      },
+      "status": "active"
     },
     {
       "custom_fields": {
@@ -1476,6 +1534,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1506,6 +1565,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bond0"
@@ -1533,6 +1593,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bond0"
@@ -1553,6 +1614,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": null,
@@ -1571,6 +1633,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [
             {
               "address": "2001:db8:100::102/64",
@@ -1598,7 +1661,8 @@
       "primary_ip6": null,
       "role": {
         "slug": "pve-node"
-      }
+      },
+      "status": "active"
     },
     {
       "custom_fields": {
@@ -1615,6 +1679,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1645,6 +1710,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bond0"
@@ -1672,6 +1738,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
             "name": "bond0"
@@ -1692,6 +1759,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": null,
@@ -1710,6 +1778,7 @@
             "mlag_id": null
           },
           "description": "",
+          "enabled": true,
           "ip_addresses": [
             {
               "address": "2001:db8:100::103/64",
@@ -1737,7 +1806,8 @@
       "primary_ip6": null,
       "role": {
         "slug": "pve-node"
-      }
+      },
+      "status": "active"
     }
   ],
   "fhrp_assignments": [

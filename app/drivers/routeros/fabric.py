@@ -78,7 +78,14 @@ def _leaf_vlans(network: Network, live: Mapping[str, LiveState]) -> list[str] | 
         for core in network.cores:
             bonds = [b.name for b in leaf.bonds if b.peer == core.name]
             needed = {leaf.peer_link.name, *bonds}
-            vids = sorted({int(r["vlan-id"]) for r in _rows(live[core.name], "interface/vlan") if r.get("vlan-id")})
+            # VLAN interfaces on the core's bridge only: one on another port (transit, say) isn't the leafs' to carry.
+            vids = sorted(
+                {
+                    int(r["vlan-id"])
+                    for r in _rows(live[core.name], "interface/vlan")
+                    if r.get("vlan-id") and r.get("interface") == core.bridge and not _true(r.get("disabled"))
+                }
+            )
             for vid in vids:
                 missing = sorted(needed - tagged.get(vid, set()))
                 if missing:
@@ -128,4 +135,8 @@ def _bgp_local_address(network: Network, live: Mapping[str, LiveState]) -> list[
 
 def unpinned_connections(live: LiveState) -> list[str]:
     """BGP connections on the device with no local.address: RouterOS picks their source, and picks again."""
-    return sorted(r.get("name") or "?" for r in _rows(live, BGP_CONNECTIONS) if not r.get("local.address"))
+    return sorted(
+        r.get("name") or "?"
+        for r in _rows(live, BGP_CONNECTIONS)
+        if not r.get("local.address") and not _true(r.get("disabled"))
+    )

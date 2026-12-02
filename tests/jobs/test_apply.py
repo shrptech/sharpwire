@@ -425,3 +425,32 @@ async def test_a_failed_run_is_settled_by_reading_in_sync_or_by_a_person(
         assert stored_own is not None
         await run_service.settle(s, stored_own, "ada")
     assert (await apply(session_factory, fabric, target)).status == "kept"
+
+
+async def test_a_plan_seen_again_shows_todays_guards_and_loses_an_approval_that_no_longer_holds(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.schemas.plan import PlanDraft
+    from app.services import plans as plan_service
+
+    fabric = Fabric()
+    target, plan = await approved(session_factory, fabric)
+    live = await fabric.core_a.read(reconcile.MENUS["core"])
+    draft = plan_core(NETWORK, NETWORK.cores[0], live)
+    blocked = PlanDraft(**{**draft.model_dump(), "guard_violations": ("core-a: now blocked",)})
+    async with session_factory.begin() as s:
+        stored_target = await s.get(Target, target.id)
+        assert stored_target is not None
+        again = await plan_service.record(s, stored_target, blocked, 1)
+    assert again is not None and again.id == plan.id
+    assert (
+        again.guard_violations == ["core-a: now blocked"]
+        and again.status == "open"
+        and again.apply_requested_at is None
+    )
+    # And once it passes again, the plan says so: it can be approved.
+    async with session_factory.begin() as s:
+        stored_target = await s.get(Target, target.id)
+        assert stored_target is not None
+        cleared = await plan_service.record(s, stored_target, draft, 1)
+    assert cleared is not None and cleared.guard_violations == []

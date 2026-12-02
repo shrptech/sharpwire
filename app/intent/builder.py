@@ -48,7 +48,8 @@ Obj = Mapping[str, Any]
 # Device role → the platform its driver handles (docs/02-intent-model.md: the driver is chosen by platform).
 PLATFORMS = {"core": "routeros", "leaf": "routeros", "pve-node": "proxmox"}
 
-VLAN_ROLES = ("mgmt", "core-link", "public")
+# The interface a core's loopback must be on (docs/02-intent-model.md#netbox-mapping).
+LOOPBACK = "lo"
 
 
 class BuildError(ValueError):
@@ -132,13 +133,13 @@ class _Builder:
 
         if group is None or mgmt is None or link is None or loopback is None:
             return None
-        # FHRP virtual addresses are the gateways, not addresses in use.
+        # The FHRP groups' own addresses are the gateways, not addresses in use. Any other address counts, VIPs too.
         virtual = {g.virtual.ip for g in gateways}
         in_use = sorted(
             {
                 ip
                 for a in self.snapshot.get("public_addresses", [])
-                if a.get("role") != "vrrp" and (ip := ip_interface(a["address"]).ip) not in virtual
+                if (ip := ip_interface(a["address"]).ip) not in virtual
             },
             key=lambda ip: (ip.version, int(ip)),
         )
@@ -232,8 +233,9 @@ class _Builder:
                 self.fail(f"A device with role {device['role']['slug']} has no name. Name it.")
             else:
                 named.append(device)
-        leaf_names = {d["name"] for d in named if d["role"]["slug"] == "leaf"}
-        core_names = {d["name"] for d in named if d["role"]["slug"] == "core"}
+        active = [d for d in named if d.get("status", "active") == "active"]
+        leaf_names = {d["name"] for d in active if d["role"]["slug"] == "leaf"}
+        core_names = {d["name"] for d in active if d["role"]["slug"] == "core"}
         cores: list[Core] = []
         leafs: list[Leaf] = []
         nodes: list[Node] = []
@@ -244,6 +246,10 @@ class _Builder:
                 self.fail(f"{device['name']} has role {role}, so its platform must be {PLATFORMS[role]}.")
                 continue
             d = _Device(self, device)
+            # Only active routers and switches are planned. A node of any status stays a far end of its leaf bonds:
+            # setting it offline or decommissioning in NetBox mustn't stop planning for the whole network.
+            if role != "pve-node" and device.get("status", "active") != "active":
+                continue
             if role == "core":
                 cores += [c for c in [d.core(core_names - {device["name"]})] if c is not None]
             elif role == "leaf":
@@ -342,6 +348,9 @@ class _Device:
             if i.get("mode") != "tagged":
                 self.fail(f"set the 802.1Q mode of LAG {i['name']} to tagged.")
                 ok = False
+            if i.get("untagged_vlan") is not None:
+                self.fail(f"remove the untagged VLAN from LAG {i['name']}: fabric bonds carry tagged VLANs only.")
+                ok = False
             ports = [self.port(m) for m in members]
             vids = [self.vid(i, v) for v in i.get("tagged_vlans") or []]
             if not ok or None in ports or None in vids:
@@ -374,6 +383,7 @@ class _Device:
             description=i.get("description") or "",
             far_device=far_device,
             far_port=far_port,
+            enabled=i.get("enabled", True) is not False,
         )
 
     def core(self, other_cores: set[str]) -> Core | None:
@@ -433,6 +443,9 @@ class _Device:
             self.fail(f"a core needs exactly one active IPv6 address with role loopback, found {len(found) or 'none'}.")
             return None
         iface, address = found[0]
+        if iface["name"] != LOOPBACK:
+            self.fail(f"move its loopback {address} to the interface {LOOPBACK}.")
+            return None
         primary = (self.device.get("primary_ip6") or {}).get("address")
         if primary is None or ip_interface(primary) != address:
             self.fail(f"make its loopback {address} the device's primary IPv6.")

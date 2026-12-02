@@ -655,7 +655,7 @@ def test_narrowing_the_public_range_on_a_leaf_in_use_is_guarded() -> None:
     narrower = NETWORK.model_copy(update={"fabric": NETWORK.fabric.model_copy(update={"public_group": group})})
     draft = plan_leaf(narrower, narrower.leafs[0], leaf_live())
     assert draft.guard_violations == (
-        "leaf-a: the plan removes the public VLAN range 200-299, while NetBox has 1 public addresses in use. "
+        "leaf-a: the plan removes or narrows the public VLAN range 200-299, while NetBox has 1 public addresses in use. "
         "Remove those first, or put the range back in NetBox.",
     )
 
@@ -879,3 +879,61 @@ def test_setting_mlag_on_a_plain_bridge_rolls_back_to_none() -> None:
     assert [op.fields for op in draft.ops] == [{"mlag-peer-port": "bonding1"}]
     assert [op.fields for op in draft.inverse_ops] == [{"mlag-peer-port": "none"}]
     assert_converges(draft, NETWORK, live, leaf=True)
+
+
+def test_a_core_bond_netbox_lost_is_still_guarded_while_the_device_has_it() -> None:
+    # NetBox no longer has bonding11 (the model can't be built that way, so plan from a leaf without it directly).
+    leaf = LEAF_A.model_copy(update={"bonds": tuple(b for b in LEAF_A.bonds if b.name != "bonding11")})
+    network = Network.model_construct(fabric=FABRIC, cores=CORES, leafs=(leaf, LEAFS[1]), nodes=NODES)
+    draft = plan_leaf(network, leaf, leaf_live())
+    assert any("bonding11 on the mgmt path" in v for v in draft.guard_violations)
+
+
+def test_removing_a_gateway_outside_every_public_range_is_refused() -> None:
+    from ipaddress import IPv4Network, IPv6Network
+
+    from tests.test_intent_models import _fabric
+
+    smaller = without_vlan200()
+    fabric = smaller.fabric.model_copy(
+        update={
+            "public_addresses_in_use": (),
+            "public_ranges": (IPv4Network("203.0.113.0/24"), IPv6Network("2001:db8:71::/48")),
+        }
+    )
+    network = smaller.model_copy(update={"fabric": fabric})
+    draft = plan_core(network, network.core_by_name["core-a"], core_live())
+    assert any("outside every public range NetBox has" in v for v in draft.guard_violations)
+    del _fabric
+
+
+def test_growing_a_subnet_isnt_removing_its_gateway() -> None:
+    live = core_live()
+    row(live, "ip/address", interface="vrrp200-v4")["address"] = "198.51.100.1/27"
+    draft = plan_core(NETWORK, CORE_A, live)
+    # The plan moves the gateway from a /27 to the /26 that covers it: nothing in use is cut off.
+    assert {op.action for op in draft.ops} == {"add", "remove"} and draft.guard_violations == ()
+
+
+def test_widening_the_public_range_on_a_leaf_isnt_narrowing_it() -> None:
+    group = NETWORK.fabric.public_group.model_copy(update={"last": 399})
+    wider = NETWORK.model_copy(update={"fabric": NETWORK.fabric.model_copy(update={"public_group": group})})
+    draft = plan_leaf(wider, wider.leafs[0], leaf_live())
+    assert draft.ops and draft.guard_violations == ()
+
+
+def test_a_hand_made_vrrp_with_the_same_vrid_stops_the_plan() -> None:
+    live = core_live()
+    live["interface/vrrp"].append(
+        {".id": "*V9", "name": "gw200", "interface": "vlan200", "vrid": "1", "v3-protocol": "ipv4", "version": "3"}
+    )
+    with pytest.raises(LiveStateError, match=r"VRID 1 .* is gw200 on the device, but vrrp200-v4 in NetBox"):
+        plan_core(NETWORK, CORE_A, live)
+
+
+def test_the_same_address_on_another_interface_stops_the_plan() -> None:
+    live = core_live()
+    gateway = row(live, "ip/address", interface="vrrp200-v4")
+    gateway["interface"] = "vlan200"
+    with pytest.raises(LiveStateError, match=r"198\.51\.100\.1/26 is on vlan200 on the device"):
+        plan_core(NETWORK, CORE_A, live)
