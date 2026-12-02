@@ -86,6 +86,8 @@ Private and out-of-band addresses get names too. Names are published from NetBox
 ## Routing
 
 - **iBGP between the two routers runs over every link between them,** one session per link, with equal preference: 9 s hold time, 3 s keepalive, no BFD.
+- **iBGP uses `nexthop-choice=force-self`.** Otherwise a router passes on the original next hop (the upstream's or the out-of-band gateway's address). The other router can only reach that through another BGP route, which RouterOS doesn't resolve by default, so the route looks active but goes nowhere. Found by taking down one out-of-band link: the VPN lost everything behind the other router.
+- **Changing the next hop re-sends the whole table** (about 1.3 million routes) and the other router takes several minutes to settle. Give such a change a rollback window of 15 minutes, and wait for full tables before the next one.
 - **Every BGP connection has `local.address`,** set before any address is added to the router.
 - **Upstream input:** reject the site's own prefixes and anything inside them, IPv6 longer than /48 and IPv4 longer than /24. **Upstream output:** only the site's aggregates.
 - **Static routes towards the out-of-band gateway use `check-gateway=ping`,** and the gateway has a lower-preference route through the other router.
