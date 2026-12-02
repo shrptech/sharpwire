@@ -23,6 +23,7 @@ The network is described in [network/public-vlan-vrrp.md](network/public-vlan-vr
 | 7 | [Security and observability](07-security-and-observability.md) | Login, credentials, target accounts, alerts, audit |
 | 8 | [Testing, build plan and risks](08-testing-build-plan-risks.md) | Labs, build order, risks, open questions |
 | 9 | [sharpstack integration](09-sharpstack-integration.md) | Ownership, public VLAN handoff, sharpstack prerequisites |
+| 10 | [Site standard](10-site-standard.md) | Naming, addressing, routing, firewall and services every site follows, and the rules for changing a device |
 | — | [Proxmox targets](later-proxmox.md) | SDN, node and cluster files: designed, after v1 |
 | — | [Later and phase 2](later.md) | Everything else designed but not in v1 |
 

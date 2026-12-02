@@ -36,33 +36,33 @@ Each IPv4 subnet spends three addresses on the gateway pair, so prefer few large
 set [find where name~"sfp-sfpplus"] l2mtu=9500 mtu=9216
 
 /interface bonding
-add name=peer-link slaves=sfp-sfpplus15,sfp-sfpplus16 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mtu=9216
-add name=bond-pve1 slaves=sfp-sfpplus1 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mlag-id=11 mtu=9216
-add name=bond-pve2 slaves=sfp-sfpplus2 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mlag-id=12 mtu=9216
-add name=bond-pve3 slaves=sfp-sfpplus3 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mlag-id=13 mtu=9216
-add name=bond-coreA slaves=sfp-sfpplus13 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mlag-id=21 mtu=9216
-add name=bond-coreB slaves=sfp-sfpplus14 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mlag-id=22 mtu=9216
+add name=bonding1 slaves=sfp-sfpplus15,sfp-sfpplus16 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mtu=9216
+add name=bonding101 slaves=sfp-sfpplus1 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mlag-id=101 mtu=9216
+add name=bonding102 slaves=sfp-sfpplus2 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mlag-id=102 mtu=9216
+add name=bonding103 slaves=sfp-sfpplus3 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mlag-id=103 mtu=9216
+add name=bonding11 slaves=sfp-sfpplus13 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mlag-id=11 mtu=9216
+add name=bonding12 slaves=sfp-sfpplus14 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mlag-id=12 mtu=9216
 
 /interface bridge
-add name=bridge vlan-filtering=yes mlag-peer-port=peer-link
+add name=bridge1 vlan-filtering=yes mlag-peer-port=bonding1
 
 /interface bridge port
-add bridge=bridge interface=peer-link frame-types=admit-only-vlan-tagged
-add bridge=bridge interface=bond-pve1 frame-types=admit-only-vlan-tagged
-add bridge=bridge interface=bond-pve2 frame-types=admit-only-vlan-tagged
-add bridge=bridge interface=bond-pve3 frame-types=admit-only-vlan-tagged
-add bridge=bridge interface=bond-coreA frame-types=admit-only-vlan-tagged
-add bridge=bridge interface=bond-coreB frame-types=admit-only-vlan-tagged
+add bridge=bridge1 interface=bonding1 frame-types=admit-only-vlan-tagged
+add bridge=bridge1 interface=bonding101 frame-types=admit-only-vlan-tagged
+add bridge=bridge1 interface=bonding102 frame-types=admit-only-vlan-tagged
+add bridge=bridge1 interface=bonding103 frame-types=admit-only-vlan-tagged
+add bridge=bridge1 interface=bonding11 frame-types=admit-only-vlan-tagged
+add bridge=bridge1 interface=bonding12 frame-types=admit-only-vlan-tagged
 
 /interface bridge vlan
-add bridge=bridge vlan-ids=10 tagged=bridge,peer-link,bond-pve1,bond-pve2,bond-pve3,bond-coreA,bond-coreB
-add bridge=bridge vlan-ids=4000 tagged=peer-link,bond-coreA,bond-coreB
-add bridge=bridge vlan-ids=200-299 tagged=peer-link,bond-pve1,bond-pve2,bond-pve3,bond-coreA,bond-coreB
+add bridge=bridge1 vlan-ids=10 tagged=bridge1,bonding1,bonding101,bonding102,bonding103,bonding11,bonding12
+add bridge=bridge1 vlan-ids=4000 tagged=bonding1,bonding11,bonding12
+add bridge=bridge1 vlan-ids=200-299 tagged=bonding1,bonding101,bonding102,bonding103,bonding11,bonding12
 
 /interface vlan
-add name=mgmt interface=bridge vlan-id=10
+add name=vlan10 interface=bridge1 vlan-id=10
 /ipv6 address
-add address=2001:db8:100::f1/64 interface=mgmt advertise=no
+add address=2001:db8:100::f1/64 interface=vlan10 advertise=no
 ```
 
 Leaf B is identical apart from its mgmt address (`::f2`).
@@ -83,19 +83,19 @@ Core A:
 set sfp-sfpplus1,sfp-sfpplus2 l2mtu=9500 mtu=9216
 
 /interface bonding
-add name=bond-leafs slaves=sfp-sfpplus1,sfp-sfpplus2 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mtu=9216
+add name=bonding1 slaves=sfp-sfpplus1,sfp-sfpplus2 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mtu=9216
 
 /interface bridge
-add name=bridge vlan-filtering=yes frame-types=admit-only-vlan-tagged
+add name=bridge1 vlan-filtering=yes frame-types=admit-only-vlan-tagged
 /interface bridge port
-add bridge=bridge interface=bond-leafs frame-types=admit-only-vlan-tagged
+add bridge=bridge1 interface=bonding1 frame-types=admit-only-vlan-tagged
 /interface bridge vlan
-add bridge=bridge vlan-ids=1-4094 tagged=bridge,bond-leafs
+add bridge=bridge1 vlan-ids=1-4094 tagged=bridge1,bonding1
 
 /interface vlan
-add name=vlan10   interface=bridge vlan-id=10   mtu=1500
-add name=vlan200  interface=bridge vlan-id=200  mtu=1500
-add name=vlan4000 interface=bridge vlan-id=4000 mtu=9216
+add name=vlan10   interface=bridge1 vlan-id=10   mtu=1500
+add name=vlan200  interface=bridge1 vlan-id=200  mtu=1500
+add name=vlan4000 interface=bridge1 vlan-id=4000 mtu=9216
 
 /interface vrrp
 add name=vrrp10-v6  interface=vlan10  vrid=10 version=3 v3-protocol=ipv6 priority=200 interval=1s preemption-mode=no
