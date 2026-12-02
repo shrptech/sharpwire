@@ -1,9 +1,12 @@
 """The reconcile job: build the intent once, then read and plan every managed target (docs/06-drift-and-approvals.md).
 
 It never writes to a target. A non-empty plan is drift: it's stored, and raises an alert until the target matches
-NetBox again. One target that can't be read doesn't stop the others; NetBox that can't be read stops the run.
+NetBox again. One target that can't be read doesn't stop the others; NetBox that can't be read stops the run. Once
+every target is read, the checks against live state run on all of them together, one alert per failing check
+(docs/03-pipeline-and-validation.md#against-live-state).
 """
 
+import hashlib
 import logging
 import ssl
 from collections.abc import Awaitable, Callable, Sequence
@@ -18,7 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.drivers.routeros.client import RouterOSClient, RouterOSError, base_url, tls_context
 from app.drivers.routeros.diff import LiveState, LiveStateError
-from app.drivers.routeros.plan import CORE_MENUS, LEAF_MENUS, plan_core, plan_leaf
+from app.drivers.routeros.fabric import live_problems
+from app.drivers.routeros.plan import CORE_MENUS, CORE_READ_ONLY, LEAF_MENUS, plan_core, plan_leaf
 from app.intent.builder import BuildError, build_network
 from app.intent.models import Network
 from app.models.target import Target
@@ -76,7 +80,7 @@ def _plan(network: Network, target: Target, live: LiveState) -> PlanDraft:
     return plan_leaf(network, leaf, live)
 
 
-MENUS = {"core": CORE_MENUS, "leaf": LEAF_MENUS}
+MENUS = {"core": (*CORE_MENUS, *CORE_READ_ONLY), "leaf": LEAF_MENUS}
 
 
 async def _unreadable(session_factory: async_sessionmaker[AsyncSession], target: Target, detail: str) -> None:
@@ -163,10 +167,12 @@ async def _run(session_factory: async_sessionmaker[AsyncSession], source: Source
             await plans.close(session, gone)
             await alerts.withdraw(session, f"target:{gone.name}:")
     counts = {"planned": 0, "drifted": 0, "unreadable": 0}
+    read: dict[str, LiveState] = {}
 
     for target in (t for t in present if t.managed):
         try:
             live = await source.read(target, MENUS[target.kind])
+            read[target.name] = live
             draft = _plan(network, target, live)
         except (RouterOSError, LiveStateError) as exc:
             detail = getattr(exc, "detail", None) or " ".join(getattr(exc, "problems", [])) or str(exc)
@@ -190,4 +196,34 @@ async def _run(session_factory: async_sessionmaker[AsyncSession], source: Source
             await alerts.withdraw(session, _topic(current, "overdue"))
         counts["planned"] += 1
         counts["drifted"] += 0 if draft.empty else 1
+
+    await _live_checks(session_factory, network, read)
     return counts
+
+
+async def _live_checks(
+    session_factory: async_sessionmaker[AsyncSession], network: Network, read: dict[str, LiveState]
+) -> None:
+    """One alert per failing check against live state, withdrawn when it passes. A check missing a target waits."""
+    try:
+        results = live_problems(network, read)
+    except Exception:
+        logger.exception("The checks against live state failed")
+        return
+    async with session_factory.begin() as session:
+        for check, problems in results.items():
+            topic = f"fabric:{check}"
+            if problems is None:
+                continue
+            if not problems:
+                await alerts.withdraw(session, topic)
+                continue
+            message = " ".join(problems)
+            await alerts.raise_alert(
+                session,
+                dedup_key=f"{topic}:{hashlib.sha256(message.encode()).hexdigest()[:16]}",
+                topic=topic,
+                # Two masters or none is a gateway down now; the rest are risks waiting for a failure.
+                severity="critical" if check == "vrrp-master" else "warning",
+                message=message,
+            )

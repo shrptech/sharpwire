@@ -43,7 +43,12 @@ class Devices:
         self.reads.append(target.name)
         if target.name in self.down:
             raise RouterOSError(f"https://[{target.address}]:443/rest didn't answer (ConnectTimeout).")
-        return copy.deepcopy(self.live[target.name])
+        live = copy.deepcopy(self.live[target.name])
+        # A healthy pair: core-a is every gateway's master, core-b the backup, unless a test says otherwise.
+        for r in live.get("interface/vrrp", []):
+            if "master" not in r and "backup" not in r:
+                r["master" if target.name == "core-a" else "backup"] = "true"
+        return live
 
 
 def sources(devices: Devices, snapshot: dict[str, Any] | None = None, netbox_down: bool = False) -> reconcile.Sources:
@@ -384,3 +389,35 @@ async def test_a_long_job_keeps_its_lease_and_a_stopped_worker_records_its_job(
     async with session_factory() as s:
         stopped = (await s.scalars(select(Job).where(Job.status == "failed"))).one()
     assert stopped.error == "The worker stopped during the run. It runs again on schedule."
+
+
+async def test_two_masters_raise_one_critical_alert_until_it_heals(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    devices = Devices()
+    for r in devices.live["core-b"]["interface/vrrp"]:
+        if r["name"] == "vrrp10-v6":
+            r["master"] = "true"
+    await reconcile.run(session_factory, sources(devices))
+    await reconcile.run(session_factory, sources(devices))
+
+    async with session_factory() as s:
+        (alert,) = await alerts.open_alerts(s, "fabric:")
+    assert alert.topic == "fabric:vrrp-master" and alert.severity == "critical" and alert.count == 2
+    assert alert.message == "Gateway vrrp10-v6 has 2 masters (core-a, core-b): the cores can't hear each other."
+
+    for r in devices.live["core-b"]["interface/vrrp"]:
+        r.pop("master", None)
+    await reconcile.run(session_factory, sources(devices))
+    async with session_factory() as s:
+        assert await alerts.open_alerts(s, "fabric:") == []
+
+
+async def test_a_live_check_missing_a_target_waits(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    devices = Devices()
+    for r in devices.live["core-b"]["interface/vrrp"]:
+        r["master"] = "true"
+    devices.down.add("core-a")
+    await reconcile.run(session_factory, sources(devices))
+    async with session_factory() as s:
+        assert await alerts.open_alerts(s, "fabric:") == []

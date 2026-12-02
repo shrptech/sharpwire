@@ -39,6 +39,11 @@ STR, BOOL, INT, LIST, IP, DURATION = (Field(k) for k in ("str", "bool", "int", "
 COMMENT = Field()
 DISABLED = Field("bool", "no")
 
+# Fields read along with the managed ones but never compared: runtime state for the checks against live state
+# (docs/03-pipeline-and-validation.md#against-live-state). REST shows `master: true` on the master and `backup: true`
+# on a backup (CCR2116, 7.25.2).
+OBSERVED: Mapping[str, tuple[str, ...]] = {"interface/vrrp": ("master", "backup")}
+
 # Menu path -> managed field -> how it compares.
 FIELDS: Mapping[str, Mapping[str, Field]] = {
     "interface/ethernet": {

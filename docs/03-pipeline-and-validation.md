@@ -39,7 +39,6 @@ These checks are the main reason to drive the whole network from one model. Each
 | Each core has exactly one interface on mgmt and on every public VLAN that has a subnet | A gateway with no backup |
 | No core has an address of its own on mgmt or a public VLAN, only the virtual one ([why](network/public-vlan-vrrp.md#step-2-cores)). The exception is the link-local /32 IPv4 VRRP needs, which every core has on each VLAN with an IPv4 subnet | Replies dropped by a stateful filter; mgmt traffic offloaded past the firewall |
 | Each core has one loopback /128, its primary IPv6, inside the loopback prefix | No way to reach one core in particular |
-| Every BGP connection on a core has a `local.address`, on live state, before any plan that adds an address to that core | A session moving to a new source address and dropping |
 | On each of those VLANs, both cores' interfaces are assigned to the same FHRP groups: one per family the VLAN has a subnet in, each with protocol `vrrp3`, a VRID 1–255 and exactly one virtual address. The VLAN's groups for one family never number more than one | Two masters for one gateway, or none |
 | Every subnet has exactly one virtual address, inside it, that isn't also assigned to a device | No gateway, or a duplicate address |
 | The two priorities differ, and both are 1–254 | An undefined master; 255 means "owner", which ignores preemption |
@@ -48,10 +47,24 @@ These checks are the main reason to drive the whole network from one model. Each
 | Every bond carries mgmt; the core link VLAN is on the core bonds and the peer-link only, and no leaf has an interface on it; the peer-link carries every VLAN any bond carries | Both cores master, or VMs without a gateway; a tenant on the core link |
 | The same bonds, `mlag-id`s, peers and VLANs on both leafs; the peer-link is not an MLAG bond | MLAG not forming one LAG |
 
+### Against live state
+
+The rules above check NetBox. Every reconcile also checks the network as the devices have it, once it has read every managed target: drift shows a device that differs from NetBox, but not two devices that disagree with each other, rows sharpwire doesn't manage, or runtime state. The checks read the rows they need read only, and never add ops to a plan.
+
+| Check | Guards against |
+| --- | --- |
+| Each gateway (a VRRP interface name on the cores) has exactly one master | Two masters after a split, or no gateway |
+| Every VLAN a core has a VLAN interface on, hand-made ones included, is in a bridge VLAN row on both leafs, tagged on the peer-link and on the bond to that core | A VLAN the leafs drop: VMs without a gateway, or both cores master |
+| The leafs agree: the same MLAG bonds with the same `mlag-id`s, and both bridges' `mlag-peer-port` set | MLAG not forming one LAG |
+| Every BGP connection on a core has `local.address` | A session moving to a new source address when an address is added, and dropping. A plan that adds an address to that core is also rejected ([hard guards](#hard-guards)) |
+
+Each failing check is one alert (topic `fabric:<check>`), withdrawn when the check passes again. A check that needs a target that couldn't be read is skipped that run: the target has its own alert.
+
 ### Hard guards
 
 A plan is rejected, with no way to override, if it:
 
 - changes what the controller's management session depends on, now or once applied: the mgmt VLAN interface and its addresses; on a core **the loopback (`lo` and its /128, the address sharpwire connects to), the core-link interfaces and their addresses (the direct port and the core link VLAN interface, which carry the session to the core that isn't master)**, the bond under mgmt and the bond's member ports, **and the mgmt gateway's VRRP interface and virtual address**; on a leaf the bridge, the bridge VLAN rows carrying the mgmt VLAN, and the peer-link and the bonds to the cores, with their bridge ports and member ports. A node's bond carries mgmt too, but not the controller's session, so it isn't on the path. Removing any of those, changing a loopback or core-link address, changing a bond's mode or members, disabling one, a bridge's VLAN filtering, the mgmt bridge VLAN (other than only adding or removing a node's bond in its tagged list, which a new or removed node needs and is a warning), a carrying bridge port's bridge or frame types, or the mgmt VRRP's interface, VRID, version or protocol is rejected. Other changes on the path (MTU, LACP rate, VRRP priority) are a [warning](02-intent-model.md#plan-warnings). Adopting one of these rows, by setting only sharpwire's marker, is allowed;
 - would leave a redundancy group (the core pair, the leaf pair) with no healthy member, for example by touching both cores in one step;
+- adds an address to a core that has a BGP connection without `local.address` on live state;
 - removes a public VLAN that is still in use from a core or the leafs (its interface, addresses, VRRP or bridge VLAN row): NetBox holds IP addresses in the subnets on the device now, other than the cores' own and the virtual ones. The subnet comes from the device's gateway address that the plan removes, since NetBox may no longer have it; moving a gateway within its subnet isn't a removal. On a leaf, removing or narrowing the public range row is guarded while NetBox has any address in use in the public ranges. Without this, deleting a VLAN in NetBox would remove the gateway under running VMs.

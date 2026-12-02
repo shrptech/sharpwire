@@ -29,6 +29,8 @@ from ipaddress import IPv4Address, IPv6Address, ip_interface
 
 from app.drivers.routeros import diff as routeros_diff
 from app.drivers.routeros.diff import MENUS, LiveState
+from app.drivers.routeros.fabric import BGP_CONNECTIONS, unpinned_connections
+from app.drivers.routeros.fabric import vlan_ids as _vlan_ids
 from app.drivers.routeros.fields import FIELDS, normalise
 from app.drivers.routeros.render import render_core, render_leaf, vrrp_name
 from app.drivers.routeros.resources import Resource, comment_text, owned
@@ -57,6 +59,8 @@ LEAF_MENUS = (
     "ip/address",
 )
 ADDRESS_MENUS = ("ipv6/address", "ip/address")
+# Read on cores for the checks against live state and the local.address guard, never diffed.
+CORE_READ_ONLY = (BGP_CONNECTIONS,)
 
 
 def fingerprint(live: LiveState, menus: Iterable[str]) -> str:
@@ -97,16 +101,6 @@ def _interface_of(op: Op) -> set[str | None]:
 
 def _names(value: str | None) -> set[str]:
     return set((value or "").split(",")) - {""}
-
-
-def _vlan_ids(value: str | None) -> set[int]:
-    """`10`, `10,20` or `100-110`, as RouterOS writes bridge VLAN IDs."""
-    ids: set[int] = set()
-    for part in _names(value):
-        low, _, high = part.partition("-")
-        if low.isdigit() and (not high or high.isdigit()):
-            ids.update(range(int(low), int(high or low) + 1))
-    return ids
 
 
 def _rows(desired: Sequence[Resource], live: LiveState, path: str) -> list[dict[str, str]]:
@@ -401,9 +395,16 @@ def plan_core(network: Network, core: Core, live: LiveState) -> PlanDraft:
         mgmt_vrrp=vrrp_name(gateway),
     )
     desired = render_core(network, core)
-    draft, _ = _draft(
+    draft, ops = _draft(
         core.name, desired, live, CORE_MENUS, mgmt.name, f.mgmt_vlan_id, core=path, in_use=f.public_addresses_in_use
     )
+    unpinned = unpinned_connections(live) if BGP_CONNECTIONS in live else []
+    if unpinned and any(op.action == "add" and op.path in ADDRESS_MENUS for op in ops):
+        violation = (
+            f"{core.name}: the plan adds an address while BGP connections {', '.join(unpinned)} have no local.address, "
+            "so they could move to it and drop. Pin them by hand first."
+        )
+        return draft.model_copy(update={"guard_violations": (*draft.guard_violations, violation)})
     return draft
 
 

@@ -21,7 +21,7 @@ from typing import Any, Self
 import httpx
 
 from app.drivers.routeros.diff import LiveState
-from app.drivers.routeros.fields import FIELDS
+from app.drivers.routeros.fields import FIELDS, OBSERVED
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +129,7 @@ class RouterOSClient:
             )
         live: dict[str, Any] = {}
         for path in menus:
-            proplist = ",".join((*_ALWAYS, *FIELDS[path]))
+            proplist = ",".join((*_ALWAYS, *FIELDS[path], *OBSERVED.get(path, ())))
             rows = await self._get(path, {".proplist": proplist})
             # A one-row menu comes back as an object; every other menu as a list of rows. All values are strings.
             if not (_is_row(rows) or (isinstance(rows, list) and all(_is_row(r) for r in rows))):
