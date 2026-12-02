@@ -429,3 +429,113 @@ def test_a_port_disabled_in_netbox_is_disabled_on_the_device() -> None:
     network = build_network(s)
     rendered = to_rsc(render_leaf(network, network.leafs[0]))
     assert "set [find name=sfp-sfpplus1] l2mtu=9500 mtu=9216 comment=pve1-nic0 disabled=yes" in rendered
+
+
+# --- NetBox data in the wrong shape --------------------------------------------------------------------------------
+
+
+def _assignment(s: Snapshot, group: str, device_name: str) -> dict[str, Any]:
+    group_id = fhrp(s, group)["id"]
+    return next(
+        a
+        for a in s["fhrp_assignments"]
+        if a["group"]["id"] == group_id and a["interface"]["device"]["name"] == device_name
+    )
+
+
+def _unnamed_far_end(s: Snapshot) -> None:
+    _sfp1(s)["connected_endpoints"] = [{"name": "nic0", "device": {"name": None}}]
+
+
+def _no_priority(s: Snapshot) -> None:
+    _assignment(s, MGMT_V6, "core-a")["priority"] = None
+
+
+def _unnamed_assignee(s: Snapshot) -> None:
+    _assignment(s, MGMT_V6, "core-a")["interface"]["device"]["name"] = None
+
+
+def _custom_field(device_name: str, iface: str, key: str, value: Any) -> Callable[[Snapshot], None]:
+    def mutate(s: Snapshot) -> None:
+        interface(s, device_name, iface)["custom_fields"][key] = value
+
+    return mutate
+
+
+def _ipv4_loopback(s: Snapshot) -> None:
+    interface(s, "core-a", "lo")["ip_addresses"] = [{"address": "192.0.2.1/32", "status": "active", "role": "loopback"}]
+
+
+def _leaf_vlan_interface_off_the_bridge(s: Snapshot) -> None:
+    stray = copy.deepcopy(interface(s, "leaf-a", "vlan10"))
+    stray.update(name="vlan11", parent=None, ip_addresses=[])
+    device(s, "leaf-a")["interfaces"].append(stray)
+
+
+def _hidden_public_addresses(s: Snapshot) -> None:
+    # What a token limited by object permissions sees: some addresses, not the gateways' own.
+    s["public_addresses"] = [a for a in s["public_addresses"] if a["role"] != "vrrp"]
+
+
+@pytest.mark.parametrize(
+    ("mutate", "expected"),
+    [
+        (_unnamed_far_end, "leaf-a: sfp-sfpplus1 is cabled to a device with no name. Name it."),
+        (_no_priority, f"Set the priority of FHRP group {MGMT_V6}'s assignment to core-a's vlan10."),
+        (_unnamed_assignee, f"FHRP group {MGMT_V6} is assigned to a device with no name. Name it."),
+        (_set_fhrp(MGMT_V6, "name", None), "The FHRP group with group ID 10 has no name. Name it."),
+        (_set_fhrp(MGMT_V6, "name", ""), "The FHRP group with group ID 10 has no name. Name it."),
+        (
+            _custom_field("leaf-a", "sfp-sfpplus1", "l2mtu", 9500.5),
+            "leaf-a: the l2mtu custom field on sfp-sfpplus1 must be a whole number, not 9500.5.",
+        ),
+        (
+            _custom_field("leaf-a", "sfp-sfpplus1", "l2mtu", "9500"),
+            "leaf-a: the l2mtu custom field on sfp-sfpplus1 must be a whole number, not '9500'.",
+        ),
+        (
+            _custom_field("leaf-a", "bonding101", "mlag_id", "eleven"),
+            "leaf-a: the mlag_id custom field of LAG bonding101 must be a whole number, not 'eleven'.",
+        ),
+        (_ipv4_loopback, "core-a: its loopback 192.0.2.1/32 must be an IPv6 address."),
+        (_leaf_vlan_interface_off_the_bridge, "leaf-a: set the parent of vlan11 to the bridge bridge1."),
+        (
+            _hidden_public_addresses,
+            "FHRP group vlan200-lab-public-200-v4's address 198.51.100.1 isn't among the IP addresses NetBox lists "
+            "in the public ranges. Let the NetBox token view every IP address.",
+        ),
+    ],
+)
+def test_data_in_the_wrong_shape_says_what_to_fix(mutate: Callable[[Snapshot], None], expected: str) -> None:
+    s = snapshot()
+    mutate(s)
+    assert expected in problems(s), problems(s)
+
+
+def _null_vlan_role(s: Snapshot) -> None:
+    s["vlan_list"][0]["role"] = None
+
+
+def _text_vid(s: Snapshot) -> None:
+    s["vlan_list"][0]["vid"] = "two hundred"
+
+
+def _no_public_addresses(s: Snapshot) -> None:
+    del s["public_addresses"]
+
+
+def _bad_address(s: Snapshot) -> None:
+    interface(s, "core-a", "vlan4000")["ip_addresses"][0]["address"] = "not-an-address"
+
+
+@pytest.mark.parametrize("mutate", [_null_vlan_role, _text_vid, _no_public_addresses, _bad_address])
+def test_data_no_check_names_is_still_a_build_error(
+    mutate: Callable[[Snapshot], None], caplog: pytest.LogCaptureFixture
+) -> None:
+    # The reconcile reports a BuildError as a NetBox problem. Anything else would be a job that just failed.
+    # That goes for a snapshot without the public addresses too: taken as empty, the in-use guard would pass.
+    s = snapshot()
+    mutate(s)
+    found = problems(s)
+    assert found[-1].startswith("NetBox holds a fabric object sharpwire can't read")
+    assert caplog.records[-1].exc_info is not None

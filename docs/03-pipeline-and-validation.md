@@ -29,10 +29,11 @@ Each driver pins the RouterOS versions it supports and refuses to plan against a
 
 ### Per target
 
-- Schema, and every address inside its VLAN's prefix.
+- Schema, and every address inside its VLAN's prefix of the same family. An address in a family the VLAN has no prefix for is rejected.
 - No duplicate addresses or VLAN IDs.
-- MTU: every port's `l2mtu` is at least its MTU + 4 (its bond's on a leaf); no VLAN interface has a larger MTU than its bond.
-- Each leaf's `mlag-id`s are unique; a fabric bond has no untagged VLAN; a core's loopback is on `lo`.
+- MTU: every port's `l2mtu` is at least its MTU + 4, and a bond member's at least its bond's MTU + 4; no VLAN interface has a larger MTU than its bond (on a leaf, than the smallest of its bonds).
+- Each leaf's `mlag-id`s are unique; a fabric bond has no untagged VLAN; a core's loopback is on `lo`; every VLAN interface is on the device's bridge.
+- NetBox data in the wrong shape is a problem to fix in NetBox like any other: a device or FHRP group without a name, an FHRP assignment without a priority, an `l2mtu` or `mlag_id` that isn't a whole number. Anything else the builder can't read is reported as one general problem, with the detail in the controller's log.
 
 ### Cross-target
 
@@ -41,15 +42,16 @@ These checks are the main reason to drive the whole network from one model. Each
 | Rule | Guards against |
 | --- | --- |
 | Each core has exactly one interface on mgmt and on every public VLAN that has a subnet | A gateway with no backup |
-| No core has an address of its own on mgmt or a public VLAN, only the virtual one ([why](network/public-vlan-vrrp.md#step-2-cores)). The exception is the link-local /32 IPv4 VRRP needs, which every core has on each VLAN with an IPv4 subnet | Replies dropped by a stateful filter; mgmt traffic offloaded past the firewall |
+| No core has an address of its own on mgmt or a public VLAN, only the virtual one ([why](network/public-vlan-vrrp.md#step-2-cores)). The exception is the link-local /32 IPv4 VRRP needs, which every core has on each VLAN with an IPv4 subnet, and nowhere else | Replies dropped by a stateful filter; mgmt traffic offloaded past the firewall |
 | Each core has one loopback /128, its primary IPv6, inside the loopback prefix | No way to reach one core in particular |
-| On each of those VLANs, both cores' interfaces are assigned to the same FHRP groups: one per family the VLAN has a subnet in, each with protocol `vrrp3`, a VRID 1–255 and exactly one virtual address. The VLAN's groups for one family never number more than one | Two masters for one gateway, or none |
+| On each of those VLANs, both cores' interfaces are assigned to the same FHRP groups: one per family the VLAN has a subnet in, each with protocol `vrrp3`, a VRID 1–255 that no other group on the VLAN has, and exactly one virtual address. The VLAN's groups for one family never number more than one | Two masters for one gateway, or none |
 | Every subnet has exactly one virtual address, inside it with the subnet's mask, that isn't also assigned to a device | No gateway, a master with no route onto the VLAN, or a duplicate address |
 | The two priorities differ, and both are 1–254 | An undefined master; 255 means "owner", which ignores preemption |
 | Public VLANs lie inside the VLAN group's range, and the range excludes the mgmt VLAN | VLANs the leafs don't carry; mgmt reachable from VMs |
 | Public subnets fall inside a public range and don't overlap | Subnets that aren't announced upstream |
+| No public subnet or public range overlaps the mgmt subnet, the core link VLAN's prefix, the direct link's subnet or the loopback prefix | Mgmt or a core link reachable from VMs |
 | Every bond carries mgmt; the core link VLAN is on the core bonds and the peer-link only, and no leaf has an interface on it; the peer-link carries every VLAN any bond carries | Both cores master, or VMs without a gateway; a tenant on the core link |
-| The same bonds, `mlag-id`s, peers and VLANs on both leafs; the peer-link is not an MLAG bond | MLAG not forming one LAG |
+| The same bonds, `mlag-id`s, peers and VLANs on both leafs; the peer-link is not an MLAG bond, and neither is a core's bond (no `mlag_id` on it) | MLAG not forming one LAG; an `mlag-id` on the bond that carries a core's mgmt |
 | Each leaf has exactly one bond to each core, each core's bond has a member on each leaf, and each leaf has an active mgmt address | A NetBox edit taking a core's mgmt and VLANs away with only a warning; no way to reach a leaf |
 | Exactly two cores, each with a direct cable to the other | No pair to fail over to |
 
