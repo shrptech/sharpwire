@@ -38,6 +38,7 @@ NETBOX_ROOT=$PWD/testing uv run netbox test sharpwire_netbox --keepdb
 | `app/api/` | FastAPI routers, plus underscore-prefixed helpers used by two or more route modules |
 | `app/models/` | SQLAlchemy tables. Import every module in `app/models/__init__.py` |
 | `app/schemas/` | Pydantic wire shapes |
+| `app/templates/`, `app/static/` | The operator UI's Jinja templates and its one stylesheet (`app/api/ui.py` renders them; no JavaScript) |
 | `app/services/` | Everything else that isn't a router, a job or a driver. Imports neither `fastapi.Depends`/`Request` nor `app.api` |
 | `app/jobs/` | The Postgres job queue (`SELECT … FOR UPDATE SKIP LOCKED`) and job bodies. No Celery, no Redis |
 | `app/intent/` | The vendor-neutral intent model (Pydantic) that drivers render from, with the cross-target rules, and the builder that makes it from a NetBox GraphQL snapshot |

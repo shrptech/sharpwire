@@ -1,0 +1,6 @@
+{% macro status(value) -%}
+{%- set kind = {'kept': 'ok', 'applied': 'ok', 'approved': 'ok', 'open': 'warn', 'applying': 'warn', 'stale': 'warn', 'refused': 'warn', 'rolled_back': 'bad', 'rollback_failed': 'bad', 'interrupted': 'bad', 'failed': 'bad', 'critical': 'bad', 'warning': 'warn'}.get(value, '') -%}
+<span class="tag {{ kind }}">{{ value | replace('_', ' ') }}</span>
+{%- endmacro %}
+{% macro when(value) -%}{% if value %}{{ value.strftime('%Y-%m-%d %H:%M') }} UTC{% else %}<span class="muted">never</span>{% endif %}{%- endmacro %}
+{% macro csrf(person) -%}<input type="hidden" name="csrf_token" value="{{ person.csrf_token }}">{%- endmacro %}

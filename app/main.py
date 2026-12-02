@@ -1,6 +1,10 @@
-from fastapi import FastAPI
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 
-from app.api import alerts, audit, auth, health, hooks, plans, runs, targets
+from fastapi import FastAPI, Request, Response
+from fastapi.staticfiles import StaticFiles
+
+from app.api import alerts, audit, auth, health, hooks, plans, runs, targets, ui
 from app.errors import register_error_handlers
 
 
@@ -11,6 +15,21 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     for module in (auth, targets, plans, runs, alerts, audit, hooks):
         app.include_router(module.router)
+    app.include_router(alerts.router_changes)
+    app.include_router(ui.router)
+    app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        response = await call_next(request)
+        # The UI has no scripts and loads nothing from elsewhere; nothing may frame it.
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "same-origin"
+        return response
+
     return app
 
 

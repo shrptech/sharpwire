@@ -1,142 +1,19 @@
 """Login through Kanidm OIDC, against a fake Kanidm that signs ES256 ID tokens and checks PKCE (app/api/auth.py)."""
 
-import base64
-import hashlib
-import time
-import uuid
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from typing import Any
-from urllib.parse import parse_qs, urlparse
 
 import httpx
-import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api._deps import get_http, get_session
-from app.config import get_settings
-from app.main import create_app
 from app.models.audit import AuditLog
 from app.models.session import LoginState, UserSession
 from app.services import oidc
+from tests.api.kanidm import FakeKanidm, log_in
 from tests.api.test_api import TOKEN
 from tests.api.test_approvals import drift
-
-ISSUER = get_settings().oidc_issuer
-KID = "kanidm-1"
-
-
-class FakeKanidm:
-    """Discovery, JWKS and the token endpoint, as Kanidm answers them."""
-
-    def __init__(self) -> None:
-        self.key = ec.generate_private_key(ec.SECP256R1())
-        self.codes: dict[str, dict[str, Any]] = {}
-        self.claims: dict[str, Any] = {"preferred_username": "ada", "groups": ["sharpwire@idm.test.invalid"]}
-        self.sign_with: Any = self.key
-        self.nonce_override: str | None = None
-        self.down = False
-
-    def jwk(self) -> dict[str, Any]:
-        numbers = self.key.public_key().public_numbers()
-
-        def b64(n: int) -> str:
-            return base64.urlsafe_b64encode(n.to_bytes(32, "big")).rstrip(b"=").decode()
-
-        return {"kty": "EC", "crv": "P-256", "kid": KID, "x": b64(numbers.x), "y": b64(numbers.y), "use": "sig"}
-
-    def authorize(self, url: str) -> str:
-        """What the browser does at Kanidm: log in, come back with a code bound to the challenge and nonce."""
-        query = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
-        assert query["code_challenge_method"] == "S256" and query["scope"] == "openid profile groups"
-        code = uuid.uuid4().hex
-        self.codes[code] = {"challenge": query["code_challenge"], "nonce": query["nonce"]}
-        return f"/auth/callback?state={query['state']}&code={code}"
-
-    def handle(self, request: httpx.Request) -> httpx.Response:
-        if self.down:
-            raise httpx.ConnectError("down")
-        path = request.url.path
-        if path.endswith("/.well-known/openid-configuration"):
-            base = ISSUER.rstrip("/")
-            return httpx.Response(
-                200,
-                json={
-                    "issuer": ISSUER,
-                    "authorization_endpoint": f"{base}/authorize",
-                    "token_endpoint": f"{base}/token",
-                    "jwks_uri": f"{base}/jwks",
-                },
-            )
-        if path.endswith("/jwks"):
-            return httpx.Response(200, json={"keys": [self.jwk()]})
-        if path.endswith("/token"):
-            form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
-            issued = self.codes.pop(form["code"], None)
-            digest = hashlib.sha256(form["code_verifier"].encode()).digest()
-            challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
-            if (
-                issued is None
-                or issued["challenge"] != challenge
-                or form["client_secret"] != get_settings().oidc_client_secret
-            ):
-                return httpx.Response(400, json={"error": "invalid_grant"})
-            now = int(time.time())
-            claims = {
-                "iss": ISSUER,
-                "aud": get_settings().oidc_client_id,
-                "sub": "00000000-aaaa-bbbb-cccc-000000000001",
-                "iat": now,
-                "exp": now + 300,
-                "nonce": self.nonce_override or issued["nonce"],
-                **self.claims,
-            }
-            token = jwt.encode(claims, self.sign_with, algorithm="ES256", headers={"kid": KID})
-            return httpx.Response(200, json={"id_token": token, "access_token": "unused", "token_type": "Bearer"})
-        return httpx.Response(404)
-
-
-@pytest.fixture(autouse=True)
-def fresh_discovery() -> None:
-    oidc._DISCOVERY.clear()
-    oidc._JWKS_CACHE.clear()
-
-
-@pytest.fixture
-def kanidm() -> FakeKanidm:
-    return FakeKanidm()
-
-
-@pytest.fixture
-async def browser(
-    session_factory: async_sessionmaker[AsyncSession], kanidm: FakeKanidm
-) -> AsyncIterator[httpx.AsyncClient]:
-    app = create_app()
-
-    async def session() -> AsyncIterator[AsyncSession]:
-        async with session_factory() as s:
-            yield s
-
-    async def http() -> AsyncIterator[httpx.AsyncClient]:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(kanidm.handle)) as c:
-            yield c
-
-    app.dependency_overrides[get_session] = session
-    app.dependency_overrides[get_http] = http
-    # https, so the Secure cookie is sent back.
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="https://sharpwire.test.invalid"
-    ) as c:
-        yield c
-
-
-async def log_in(browser: httpx.AsyncClient, kanidm: FakeKanidm, next_path: str = "/") -> httpx.Response:
-    start = await browser.get("/login", params={"next": next_path})
-    assert start.status_code == 303
-    return await browser.get(kanidm.authorize(start.headers["location"]))
 
 
 async def test_a_member_of_the_group_logs_in_and_can_approve(

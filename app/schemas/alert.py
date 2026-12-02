@@ -19,6 +19,8 @@ class AlertResponse(BaseModel):
     created_at: datetime
     last_seen_at: datetime
     resolved_at: datetime | None
+    acknowledged_by: str | None
+    acknowledged_at: datetime | None
 
 
 class AlertPage(BaseModel):

@@ -39,4 +39,7 @@ class Alert(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
     count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    # A person saw it (docs/07-security-and-observability.md#alerts). It stays open until its condition clears.
+    acknowledged_by: Mapped[str | None] = mapped_column(String)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

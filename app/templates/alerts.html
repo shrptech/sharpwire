@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status, when, csrf %}
+{% block title %}Alerts{% endblock %}
+{% block main %}
+<h1>Alerts</h1>
+<table>
+<tr><th>Severity</th><th>Message</th><th>Seen</th><th></th></tr>
+{% for a in open %}
+<tr>
+  <td>{{ status(a.severity) }}</td>
+  <td>{{ a.message }}{% if a.plan_id %} <a href="/plans/{{ a.plan_id }}">Plan</a>{% endif %}</td>
+  <td>{{ when(a.last_seen_at) }}{% if a.count > 1 %} <span class="muted">({{ a.count }} times)</span>{% endif %}</td>
+  <td>{% if a.acknowledged_by %}<span class="muted">seen by {{ a.acknowledged_by }}</span>{% else %}<form method="post" action="/alerts/{{ a.id }}/ack">{{ csrf(person) }}<button>Seen</button></form>{% endif %}</td>
+</tr>
+{% else %}
+<tr><td colspan="4" class="muted">Nothing open.</td></tr>
+{% endfor %}
+</table>
+<h2>Resolved lately</h2>
+<table>
+<tr><th>Severity</th><th>Message</th><th>Resolved</th></tr>
+{% for a in resolved %}
+<tr><td>{{ status(a.severity) }}</td><td>{{ a.message }}</td><td>{{ when(a.resolved_at) }}</td></tr>
+{% endfor %}
+</table>
+{% endblock %}

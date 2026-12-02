@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status, when %}
+{% block title %}Targets{% endblock %}
+{% block main %}
+<h1>Targets</h1>
+{% for alert in alerts if alert.severity == 'critical' %}
+<div class="box bad">{{ alert.message }} <a href="/alerts">Alerts</a></div>
+{% endfor %}
+<table>
+<tr><th>Target</th><th>Kind</th><th>Managed</th><th>Last planned</th><th>Current plan</th><th>Last run</th></tr>
+{% for t in targets %}
+<tr>
+  <td>{{ t.target.name }}{% if not t.target.present %} <span class="tag">gone from NetBox</span>{% endif %}{% if t.target.last_error %}<div class="box warn">{{ t.target.last_error }}</div>{% endif %}</td>
+  <td>{{ t.target.kind }}</td>
+  <td>{{ 'yes' if t.target.managed else 'no' }}</td>
+  <td>{{ when(t.target.last_reconciled_at) }}</td>
+  <td>{% if t.plan %}<a href="/plans/{{ t.plan.id }}">{{ t.plan.ops | length }} change{{ "s" if t.plan.ops | length != 1 }}</a> {{ status(t.plan.status) }}{% else %}<span class="muted">in sync</span>{% endif %}</td>
+  <td>{% if t.run %}<a href="/runs/{{ t.run.id }}">{{ when(t.run.created_at) }}</a> {{ status(t.run.status) }}{% else %}<span class="muted">none</span>{% endif %}</td>
+</tr>
+{% else %}
+<tr><td colspan="6" class="muted">No targets yet. They appear after the first reconcile reads NetBox.</td></tr>
+{% endfor %}
+</table>
+{% endblock %}

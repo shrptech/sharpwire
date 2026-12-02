@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status, when %}
+{% block title %}Plans{% endblock %}
+{% block main %}
+<h1>Plans</h1>
+<h2>Waiting</h2>
+<table>
+<tr><th>Target</th><th>Changes</th><th>Status</th><th>Warnings</th><th>Found</th></tr>
+{% for p in current %}
+<tr>
+  <td><a href="/plans/{{ p.plan.id }}">{{ p.target }}</a></td>
+  <td>{{ p.plan.ops | length }}</td>
+  <td>{{ status(p.plan.status) }}{% if p.plan.guard_violations %} <span class="tag bad">hard guard</span>{% endif %}</td>
+  <td>{% for w in p.plan.warnings %}<span class="tag warn">{{ w.code | replace('_', ' ') }}</span> {% endfor %}</td>
+  <td>{{ when(p.plan.created_at) }}</td>
+</tr>
+{% else %}
+<tr><td colspan="5" class="muted">Every target matches NetBox.</td></tr>
+{% endfor %}
+</table>
+<h2>Recent</h2>
+<table>
+<tr><th>Target</th><th>Changes</th><th>Status</th><th>Decided</th><th>Found</th></tr>
+{% for p in recent %}
+<tr>
+  <td><a href="/plans/{{ p.plan.id }}">{{ p.target }}</a></td>
+  <td>{{ p.plan.ops | length }}</td>
+  <td>{{ status(p.plan.status) }}</td>
+  <td>{{ p.plan.decided_by or '' }}</td>
+  <td>{{ when(p.plan.created_at) }}</td>
+</tr>
+{% endfor %}
+</table>
+{% endblock %}

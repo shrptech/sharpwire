@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
 
 from app.api._audit import client
-from app.api._deps import PersonDep, Session, require_token
+from app.api._deps import Person, PersonDep, Session, require_token
 from app.enums import PlanStatus
 from app.errors import AppHTTPException
 from app.jobs import queue
@@ -52,10 +52,8 @@ async def _plan(session: Session, plan_id: uuid.UUID) -> Plan:
     return plan
 
 
-async def _decide(
-    session: Session, request: Request, person: PersonDep, plan_id: uuid.UUID, action: str
-) -> PlanResponse:
-    """Approve, reject or apply, and the audit entry with it, in one transaction."""
+async def decide(session: Session, request: Request, person: Person, plan_id: uuid.UUID, action: str) -> Plan:
+    """Approve, reject or apply, and the audit entry with it, in one transaction. The UI's forms use it too."""
     plan = await _plan(session, plan_id)
     try:
         if action == "approve":
@@ -70,7 +68,13 @@ async def _decide(
         raise AppHTTPException(409, exc.detail, error_code=exc.error_code) from exc
     await audit.record(session, client(request, person), action, "plan", plan.id, audit.plan_snapshot(plan))
     await session.commit()
-    return PlanResponse.model_validate(plan)
+    return plan
+
+
+async def _decide(
+    session: Session, request: Request, person: PersonDep, plan_id: uuid.UUID, action: str
+) -> PlanResponse:
+    return PlanResponse.model_validate(await decide(session, request, person, plan_id, action))
 
 
 @router.post("/{plan_id}/approve")

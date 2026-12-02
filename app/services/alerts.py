@@ -85,6 +85,14 @@ async def withdraw(session: AsyncSession, topic_prefix: str) -> int:
     return int(getattr(result, "rowcount", 0) or 0)
 
 
+async def acknowledge(session: AsyncSession, alert: Alert, actor: str) -> Alert:
+    """A person saw it. It stays open until its condition clears; a repeat keeps the acknowledgement."""
+    if alert.acknowledged_at is None:
+        alert.acknowledged_by, alert.acknowledged_at = actor, datetime.now(UTC)
+        await session.flush()
+    return alert
+
+
 async def open_alerts(session: AsyncSession, topic_prefix: str = "") -> list[Alert]:
     rows = await session.scalars(
         select(Alert)

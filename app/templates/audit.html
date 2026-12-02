@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% from "_macros.html" import when %}
+{% block title %}Audit log{% endblock %}
+{% block main %}
+<h1>Audit log</h1>
+<table>
+<tr><th>When</th><th>Who</th><th>What</th><th>From</th></tr>
+{% for e in entries %}
+<tr>
+  <td>{{ when(e.occurred_at) }}</td>
+  <td>{{ e.actor }}</td>
+  <td>{{ e.action }} {% if e.resource_type == 'plan' %}<a href="/plans/{{ e.resource_id }}">plan</a>{% else %}{{ e.resource_type }}{% endif %}</td>
+  <td class="muted">{{ e.ip_address or '' }}</td>
+</tr>
+{% endfor %}
+</table>
+{% endblock %}
