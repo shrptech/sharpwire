@@ -4,7 +4,12 @@ Dec 1, 2026 · Draft
 
 ## Users
 
-The web UI logs in through Kanidm OIDC with PKCE, using a port of sharpstack's `app/services/oidc.py`. That module already handles ES256, Kanidm's default, and pins the discovery endpoints. In v1 there is a single role: members of the Kanidm group `sharpwire`, read from the groups claim, can see everything and approve plans. Separate roles come [later](later.md#overrides-and-roles).
+The web UI logs in through Kanidm OIDC with PKCE, using a port of sharpstack's `app/services/oidc.py` (`app/services/oidc.py`, routes in `app/api/auth.py`). It handles ES256, Kanidm's default, and RS256, derives the algorithm from the key and never from the token, and pins the discovery endpoints on first use. In v1 there is a single role: members of the Kanidm group `sharpwire` (`OIDC_GROUP`), read from the groups claim (Kanidm's SPN, `sharpwire@<domain>`, or the bare name), can see everything and approve plans. Separate roles come [later](later.md#overrides-and-roles).
+
+- **Kanidm client:** a confidential OAuth2 client with PKCE, redirect URI `PUBLIC_URL/auth/callback`, scopes `openid profile groups`. Settings: `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (a secret file in production), `PUBLIC_URL`.
+- **Login:** `/login` keeps the PKCE verifier and nonce in `login_states` across the redirect, used once and within 10 minutes. The callback checks state, PKCE, signature, issuer, audience, expiry and nonce, then the group; only a path on sharpwire is a valid place to return to.
+- **Sessions** are server-side (`user_sessions`), `SESSION_HOURS` long (12). The cookie holds a random token, HttpOnly, SameSite=Lax and Secure behind HTTPS, and only its hash is stored. Every change also needs the session's CSRF token (`X-CSRF-Token`, or a form's `csrf_token`). Logins and logouts are in the audit log.
+- Tests stand in for Kanidm (`tests/api/test_login.py`); the real client is registered at deploy.
 
 ## Credentials
 

@@ -30,8 +30,19 @@ class Settings(BaseSettings):
     routeros_password: str
     routeros_ca_file: str
 
-    # The read-only JSON API's bearer token, until the operator UI's Kanidm login (step 5).
+    # The JSON API's bearer token. It only reads: every change needs a person logged in through Kanidm.
     api_token: str = Field(min_length=16)
+
+    # Kanidm OIDC (docs/07-security-and-observability.md#users): the issuer, sharpwire's OAuth2 client, and where
+    # sharpwire is reached, for the redirect URI ({public_url}/auth/callback) and the cookie's Secure flag.
+    oidc_issuer: str
+    oidc_client_id: str
+    oidc_client_secret: str
+    public_url: str
+    # Members of this Kanidm group can log in and do everything (one role in v1).
+    oidc_group: str = "sharpwire"
+    # A login lasts this long; then the person logs in again.
+    session_hours: int = 12
 
     # Every target is planned this often (docs/06-drift-and-approvals.md), and a NetBox change waits this long for
     # the changes that follow it before the reconcile it triggers runs.
