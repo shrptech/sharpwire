@@ -6,10 +6,18 @@ Every tick it fails jobs whose worker died, queues a reconcile once one is due, 
 targets nothing has planned in a while, and marks apply runs a dead worker left behind as interrupted. Any number of
 workers can run: the queue's unique index makes a second reconcile join the queued one, and SKIP LOCKED keeps them
 off one another's jobs.
+
+Stopping: on SIGTERM (`docker stop`, systemd) the worker finishes the job it's running and then exits, so an apply
+isn't cut off mid-run and left to its rollback. Whatever runs the worker must give it longer to stop than an apply
+can last, which is T+N and a wait past it: 10 minutes is enough (systemd's TimeoutStopSec, compose's
+stop_grace_period). A second SIGTERM, or Ctrl-C, stops it at once: an apply under way is then `interrupted` and its
+armed rollback fires.
 """
 
 import asyncio
+import contextlib
 import logging
+import signal
 import uuid
 from datetime import timedelta
 
@@ -77,8 +85,12 @@ async def _finish(session_factory: async_sessionmaker[AsyncSession], job_id: uui
 async def _keep_lease(session_factory: async_sessionmaker[AsyncSession], job_id: uuid.UUID, lease: float) -> None:
     while True:
         await asyncio.sleep(lease / 3)
-        async with session_factory.begin() as session:
-            await queue.renew(session, job_id, lease)
+        try:
+            async with session_factory.begin() as session:
+                await queue.renew(session, job_id, lease)
+        except Exception:
+            # One failed renewal (the database away for a moment) mustn't end the renewals: the next may be in time.
+            logger.warning("Renewing the lease of job %s failed", job_id, exc_info=True)
 
 
 async def run_one(
@@ -102,9 +114,8 @@ async def run_one(
     except (reconcile_job.ReconcileFailed, apply_job.ApplyRefused) as exc:
         error = exc.detail
     except asyncio.CancelledError:
-        # The worker is stopping (a deploy): record it now, rather than leave it running until its lease runs out.
-        stopped = "The worker stopped during the run. It runs again on schedule."
-        await asyncio.shield(_finish(session_factory, job.id, stopped))
+        # The worker is stopping at once: record it now, rather than leave it running until its lease runs out.
+        await asyncio.shield(_finish(session_factory, job.id, queue.stopped_error(job.kind)))
         raise
     except Exception:
         logger.exception("Job %s failed", job.id)
@@ -114,14 +125,16 @@ async def run_one(
     return await _finish(session_factory, job.id, error)
 
 
-async def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    settings = get_settings()
-    session_factory = get_session_factory()
-    source = reconcile_job.sources(settings)
+async def serve(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    source: reconcile_job.Sources,
+    stopping: asyncio.Event,
+) -> None:
+    """Tick and run jobs until `stopping` is set. A job under way is finished first."""
     next_tick = 0.0
     loop = asyncio.get_running_loop()
-    while True:
+    while not stopping.is_set():
         if loop.time() >= next_tick:
             try:
                 await tick(session_factory, settings)
@@ -140,7 +153,27 @@ async def main() -> None:
             logger.exception("Claiming a job failed")
             ran = None
         if ran is None:
-            await asyncio.sleep(IDLE_SECONDS)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stopping.wait(), IDLE_SECONDS)
+
+
+async def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    settings = get_settings()
+    stopping = asyncio.Event()
+    serving = asyncio.current_task()
+    assert serving is not None
+
+    def stop() -> None:
+        if stopping.is_set():
+            logger.warning("Asked to stop again: stopping now")
+            serving.cancel()
+        else:
+            logger.info("Asked to stop: finishing the job under way first, if any")
+            stopping.set()
+
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop)
+    await serve(get_session_factory(), settings, reconcile_job.sources(settings), stopping)
 
 
 if __name__ == "__main__":

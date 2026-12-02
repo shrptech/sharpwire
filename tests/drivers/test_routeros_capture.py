@@ -239,3 +239,10 @@ def test_every_vrrp_interface_on_the_chr_is_valid() -> None:
         ("vrrp200-v4", "false"),
         ("vrrp200-v6", "false"),
     ]
+
+
+def test_an_empty_ca_file_is_refused_rather_than_trusting_the_systems_cas() -> None:
+    from app.drivers.routeros.client import tls_context
+
+    with pytest.raises(OSError, match="No RouterOS CA file is set"):
+        tls_context("")

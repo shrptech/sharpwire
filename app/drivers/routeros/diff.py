@@ -279,15 +279,16 @@ def _placements(path: str, wants: list[Resource], matched: dict[int, LiveRow], r
         existing = sorted((i for i in members if i in matched), key=lambda i: live_index[id(matched[i])])
         rank = {i: n for n, i in enumerate(members)}
         stay = {existing[n] for n in _longest_in_order([rank[i] for i in existing])}
-        following: Resource | None = None
+        place: dict[str, str] | None = None
         for i in reversed(members):
             want = wants[i]
-            place = None if following is None else following.key_dict
+            # A row on the device is named as the device spells its key (see _diff_menu).
+            key = _key(path, matched[i]) if i in matched else want.key_dict
             if i not in matched:
-                ops.append(Op(action="add", path=path, key=want.key_dict, fields=dict(want.fields), place_before=place))
+                ops.append(Op(action="add", path=path, key=key, fields=dict(want.fields), place_before=place))
             elif i not in stay:
-                ops.append(Op(action="move", path=path, key=want.key_dict, place_before=place))
-            following = want
+                ops.append(Op(action="move", path=path, key=key, place_before=place))
+            place = key
     return ops
 
 
@@ -344,7 +345,9 @@ def _diff_menu(
         row = matched[i] = by_identity.pop(wanted)
         new, old = _changes(path, want, row)
         if new:
-            forward.append(Op(action="set", path=path, key=want.key_dict, fields=new, before=old))
+            # Keyed as the device spells it, like a remove: a write finds its row by exact match, and the device may
+            # spell a key differently from the render (an IPv6 address, the order of a list).
+            forward.append(Op(action="set", path=path, key=_key(path, row), fields=new, before=old))
 
     if menu.ordered:
         forward += _placements(path, wants, matched, rows)

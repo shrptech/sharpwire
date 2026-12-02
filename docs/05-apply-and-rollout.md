@@ -16,18 +16,18 @@ RouterOS has no candidate config and no commit-confirm.
 2. Take an export: `POST /rest/execute {"script":"/export","as-string":""}` returns it in `ret`. An export that doesn't come back refuses the run.
 3. Upload a rollback script built from the plan's inverse ops, and parse-check it (`:parse`): if it doesn't parse, nothing is armed or changed. Each op runs in its own `:do { } on-error={ }`, so it restores what it can after a partial apply. When it runs, the script removes both scheduler entries and leaves a marker (its comment). It isn't dry-run, since running it marks it as fired.
 4. Arm **two** scheduler entries: one-shot at T+N, and `start-time=startup`. A one-shot whose time passes while the router is down never fires; the `startup` entry covers a reboot. Read the one-shot's `next-run` back: it must be T+N on the device's clock, or a DST change or a clock step would move the rollback silently. A write that fails or times out while arming is cleaned up before the run says nothing changed.
-5. Apply the ops via REST in plan order, each row named by its natural key.
+5. Apply the ops via REST in plan order, each row named by its natural key. Before each op, check there's time left (the same deadline as the health checks) and the rollback is still pending, and roll back otherwise: with slow writes the timer could fire mid-way, and every op after it would be written with nothing armed.
 6. Open a new session to prove reachability, then run health checks.
 7. Disarm by removing both entries.
 
 Before disarming, the controller checks three things, and rolls back if any fails:
 - **the change is there:** the device, read again, diffs empty against the render. Healthy isn't enough: a rollback that already fired leaves a healthy network without the change;
 - **the rollback is still pending**, on the device;
-- **there's time left.** Health checks have a deadline 60 s inside T+N, counted from when the device's clock was read, and a check that overruns fails the run. Disarming is followed by one more look that the change is still there and the marker isn't set.
+- **there's time left.** Health checks have a deadline 60 s inside T+N, counted from when the device's clock was read, and a check that overruns fails the run. Disarming is followed by one more look that the change is still there and the marker isn't set. **Once disarmed, nothing rolls back.** If that look can't read the device it's tried again, and after three failures the run ends `rollback_failed`, saying the change is applied and unconfirmed with nothing armed: rolling back a healthy change over a lost answer would be worse, and waiting for a timer that's gone is pointless.
 
 All three come from a run by hand where slow checks overran the timer, the rollback fired, and the run was reported as kept.
 
-**A run is `rolled_back` only when the device is as it was:** after the marker, the device's fingerprint must equal the one the plan was made from, and both entries must be gone. Otherwise it's `rollback_failed`, "rolled back only in part". **A device that can't be reached** (a change that cut sharpwire's own session) is waited for past T+N and read again: if its own rollback ran and it's as it was, the run is `rolled_back`.
+**A run is `rolled_back` only when the device is as it was:** after the marker, the device's fingerprint must equal the one the plan was made from, and both entries must be gone. Otherwise it's `rollback_failed`, "rolled back only in part". **A device that can't be reached** (a change that cut sharpwire's own session) is waited for past T+N and read again: if its own rollback ran and it's as it was, the run is `rolled_back`. If it answers again and its rollback hasn't fired, the run says so. A spent rollback script is removed from the device once the run is `kept` or `rolled_back`; after a rollback in part it stays, for whoever checks the device.
 
 Whether a rollback fired is read from the marker, never from `run-count`, which resets at boot. All of this was verified on RouterOS 7.25.1 (`spikes/routeros/FINDINGS.md`).
 
@@ -41,7 +41,7 @@ The engine is `app/drivers/routeros/apply.py`. On the CHR lab (7.25.1) a kept ru
 | --- | --- | --- |
 | `kept` | Applied, healthy, disarmed | The plan is `applied` |
 | `rolled_back` | The rollback ran and the device is as it was | The plan is `failed`; the run needs [settling](#rollout) |
-| `rollback_failed` | The rollback didn't leave the device as it was, left no marker, or the device couldn't be checked | Critical alert. Check the device now, from the run's export and removed rows; the run needs settling |
+| `rollback_failed` | The rollback didn't leave the device as it was, left no marker, or the device couldn't be checked (also after disarming, when the change is applied but unconfirmed) | Critical alert. Check the device now, from the run's export and removed rows; the run needs settling |
 | `interrupted` | The worker died mid-run ([crash recovery](#crash-recovery)) | Critical alert, with what the device says about its rollback; needs settling |
 | `stale` | The device or NetBox changed since approval | Nothing written; approve the new plan |
 | `refused` | A rule or a check stopped it before anything was written | Nothing written; a warning alert says why |
@@ -68,7 +68,7 @@ Each target has a lock: a session-level Postgres advisory lock (`pg_advisory_loc
 
 Redundant members roll out one at a time: for a change to existing gateways, the core that is backup now first, then the master; for new VLANs, the core with the higher priority first; leaf A, then leaf B once MLAG is back. **sharpwire advises this order and doesn't enforce it** (decided Dec 2, 2026): a core's plan that changes a gateway it's master of now (its VRRP, its address, or its VLAN interface's addresses or MTU), or adds one it has the lower priority for, carries the warning `core_order`.
 
-**An apply to a core is refused while the pair isn't healthy** (decided Dec 2, 2026): the other core has an apply in progress, it can't be read, a gateway has two masters or none, or either core's last run that changed something (`rolled_back`, `rollback_failed`, `interrupted`) isn't settled. Refused and stale runs changed nothing and don't count. **A run is settled** when its core reads in sync with NetBox afterwards (the reconcile settles it and withdraws its alert), or when a person who checked the device marks it settled on the run's page (`POST /api/runs/{id}/settle`, audited). A failure halts the rollout and leaves the rest untouched.
+**An apply to a core is refused while the pair isn't healthy** (decided Dec 2, 2026): the other core has an apply in progress, it can't be read, a gateway has two masters or none, or either core's last run that changed something (`rolled_back`, `rollback_failed`, `interrupted`) isn't settled. A run still `applying` whose worker died counts too, until crash recovery has marked it. Refused and stale runs changed nothing and don't count. **A run is settled** when its core reads in sync with NetBox afterwards and has no `sharpwire-rb-*` scheduler entry left (the reconcile settles it and withdraws its alert), or when a person who checked the device marks it settled on the run's page (`POST /api/runs/{id}/settle`, audited). The entries matter because the scheduler is outside the diff: a core whose worker died after writing the change reads in sync, and still reverts at T+N or at its next boot. The reconcile looks for them before it reads the menus, so a rollback that fires in between shows as drift. A failure halts the rollout and leaves the rest untouched.
 
 ## v1 procedures
 
@@ -104,5 +104,7 @@ On every RouterOS device, by hand, before sharpwire can read it:
 
 On every worker tick (so a worker that died is noticed by another one):
 1. Runs left in `applying` whose target lock nobody holds are marked interrupted, with a critical alert. A run that finishes after recovery marked it keeps the interrupted record and adds its own outcome to the log.
-2. Live state is re-fetched, and whether a rollback fired is read from the RouterOS marker.
+2. Live state is re-fetched, and whether a rollback fired is read from the RouterOS marker. As in the engine, the marker alone doesn't say the device is as it was (the script sets it even when its ops failed): the alert says so only when the fingerprint equals the plan's and no entry is left. The spent script is then removed.
 3. Re-plan. A run is never resumed.
+
+**Stopping the worker.** On SIGTERM the worker finishes the job it's running and then exits, so a deploy doesn't cut an apply off and leave it to its rollback. Whatever runs it must wait longer than an apply can last: 10 minutes (`TimeoutStopSec`, `stop_grace_period`). A second SIGTERM stops it at once, which interrupts the run.

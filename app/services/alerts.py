@@ -4,7 +4,8 @@
   severity, `last_seen_at`, `count`) instead of adding one.
 - A **topic** names what the alert is about (`target:core-a:drift`). Raising a new dedup key on a topic supersedes
   the topic's other open alerts: a newer plan's drift alert replaces the older plan's.
-- **Withdrawing** a topic prefix resolves every open alert under it, once the condition clears.
+- **Withdrawing** a topic prefix resolves every open alert under it, once the condition clears. `exact=True`
+  withdraws that topic only: `target:core-a:apply` is also the start of `target:core-a:apply-refused`.
 
 Topics used:
 - `target:<name>:drift`, keyed by plan hash: the target differs from NetBox;
@@ -12,7 +13,8 @@ Topics used:
 - `target:<name>:overdue`: no successful reconcile for a while;
 - `target:<name>:apply`, keyed by run: an apply rolled back, failed to roll back or was interrupted (critical),
   withdrawn when the run is settled or a later run is kept;
-- `target:<name>:apply-refused`: an apply was refused, before or after its run started;
+- `target:<name>:apply-refused`, keyed by plan: an apply was refused, before or after its run started (warning),
+  withdrawn when a later apply to the target starts or the target reads in sync;
 - `fabric:<check>`, keyed by message: a check against live state fails;
 - `netbox:read`: the intent couldn't be built.
 """
@@ -79,12 +81,11 @@ async def raise_alert(
     return alert
 
 
-async def withdraw(session: AsyncSession, topic_prefix: str) -> int:
-    """Resolve every open alert whose topic starts with `topic_prefix`. Returns how many."""
+async def withdraw(session: AsyncSession, topic_prefix: str, *, exact: bool = False) -> int:
+    """Resolve every open alert whose topic starts with `topic_prefix`, or is exactly it. Returns how many."""
+    matches = Alert.topic == topic_prefix if exact else Alert.topic.like(f"{_escape_like(topic_prefix)}%", escape="\\")
     result = await session.execute(
-        update(Alert)
-        .where(Alert.topic.like(f"{_escape_like(topic_prefix)}%", escape="\\"), Alert.resolved_at.is_(None))
-        .values(resolved_at=datetime.now(UTC))
+        update(Alert).where(matches, Alert.resolved_at.is_(None)).values(resolved_at=datetime.now(UTC))
     )
     return int(getattr(result, "rowcount", 0) or 0)
 

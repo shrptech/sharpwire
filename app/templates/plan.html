@@ -17,18 +17,18 @@
 {% if plan.status == 'open' and not plan.guard_violations %}
   <form method="post" action="/plans/{{ plan.id }}/approve">{{ csrf(person) }}<button class="primary">Approve</button></form>
 {% endif %}
-{% if plan.status == 'approved' %}
+{% if plan.status == 'approved' and not applying %}
   {% if target.kind == 'core' %}
   <form method="post" action="/plans/{{ plan.id }}/apply">{{ csrf(person) }}<button class="primary">Apply to {{ target.name }}</button></form>
   {% else %}
   <span class="muted">Leafs are applied from build step 7. Apply this by hand for now.</span>
   {% endif %}
 {% endif %}
-{% if plan.status in ('open', 'approved') %}
+{% if plan.status in ('open', 'approved') and not applying %}
   <form method="post" action="/plans/{{ plan.id }}/reject">{{ csrf(person) }}<button class="danger">Reject</button></form>
 {% endif %}
 </div>
-{% if plan.status == 'approved' and pending %}<div class="box">The apply is queued. This page shows the run once it starts.</div>{% endif %}
+{% if applying %}<div class="box">The apply is queued or running. This page shows its run once it starts.</div>{% endif %}
 
 <h2>Changes</h2>
 <pre>{{ plan.diff }}</pre>

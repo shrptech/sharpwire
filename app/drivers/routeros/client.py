@@ -56,6 +56,10 @@ def base_url(address: IPv4Address | IPv6Address, port: int = 443) -> str:
 
 
 def tls_context(ca_file: str) -> ssl.SSLContext:
+    """A context trusting only the CA in `ca_file`. An empty path is refused: `create_default_context` would fall
+    back to the system's CAs, and any public CA could then vouch for a device."""
+    if not ca_file:
+        raise FileNotFoundError("No RouterOS CA file is set.")
     return ssl.create_default_context(cafile=ca_file)
 
 

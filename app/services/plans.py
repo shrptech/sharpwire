@@ -4,7 +4,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.plan import Plan
@@ -34,7 +34,8 @@ async def record(session: AsyncSession, target: Target, draft: PlanDraft, netbox
 
     A draft equal to the current plan (by hash) keeps that plan, so the same drift seen every 5 minutes is one plan,
     and an approved plan stays approved. A different draft supersedes it: an approval is for exactly one plan. A
-    draft equal to a rejected plan returns that plan, and nothing new is stored.
+    draft equal to a plan rejected since the target was last seen in any other state returns that plan, and nothing
+    new is stored.
     """
     # Serialise per target: two reconciles at once must not both supersede and both insert.
     await session.execute(
@@ -59,11 +60,21 @@ async def record(session: AsyncSession, target: Target, draft: PlanDraft, netbox
         current.status = "superseded"
         current.superseded_at = now
         await session.flush()
+    # A rejection holds while the device and NetBox stay as they were. Seen in any other state (in sync, or another
+    # plan), it's over, marked by `superseded_at`: the same drift coming back later is raised again.
+    await session.execute(
+        update(Plan)
+        .where(Plan.target_id == target.id, Plan.status == "rejected", Plan.superseded_at.is_(None))
+        .where(Plan.hash != digest)
+        .values(superseded_at=now)
+    )
     if draft.empty:
         return None
-    # A plan a person rejected isn't raised again while it's the same plan.
     rejected = await session.scalar(
-        select(Plan).where(Plan.target_id == target.id, Plan.hash == digest, Plan.status == "rejected").limit(1)
+        select(Plan)
+        .where(Plan.target_id == target.id, Plan.hash == digest)
+        .where(Plan.status == "rejected", Plan.superseded_at.is_(None))
+        .limit(1)
     )
     if rejected is not None:
         return rejected
@@ -86,7 +97,10 @@ async def record(session: AsyncSession, target: Target, draft: PlanDraft, netbox
 
 
 async def finish(session: AsyncSession, plan: Plan, status: str) -> None:
-    """End an approved plan's life after an apply: `applied`, `failed`, or `superseded` when it was stale."""
+    """End an approved plan's life after an apply: `applied`, `failed`, or `superseded` when it was stale. A plan
+    that isn't approved any more (closed meanwhile, say) keeps the status it has."""
+    if plan.status != "approved":
+        return
     plan.status = status
     if status == "superseded":
         plan.superseded_at = datetime.now(UTC)

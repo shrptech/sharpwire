@@ -1,5 +1,8 @@
 """The apply job and crash recovery, on the test database, against in-memory devices (tests/drivers/routeros_fake.py)."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -7,16 +10,18 @@ import pytest
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.drivers.routeros.client import RouterOSError
 from app.drivers.routeros.plan import plan_core
 from app.drivers.routeros.render import render_core, render_leaf
 from app.drivers.routeros.script import FIRED, scheduler_names, script_name
 from app.jobs import apply as apply_job
-from app.jobs import reconcile
+from app.jobs import queue, reconcile
 from app.models.job import Job
 from app.models.plan import Plan
 from app.models.run import Run
 from app.models.target import Target
-from app.services import alerts
+from app.services import alerts, approvals
+from app.services import runs as run_service
 from tests.drivers.routeros_device import device_view, row
 from tests.drivers.routeros_fake import FakeDevice
 from tests.fixtures import netbox
@@ -261,6 +266,10 @@ async def test_no_approved_plan_is_refused_before_anything_starts(
     async with session_factory() as s:
         (alert,) = await alerts.open_alerts(s, "target:core-a:apply-refused")
     assert "didn't start" in alert.message
+    # core-a reads in sync: nothing is left to apply, and the refusal is history.
+    await reconcile.run(session_factory, fabric.sources())
+    async with session_factory() as s:
+        assert await alerts.open_alerts(s, "target:core-a:apply-refused") == []
 
 
 async def test_a_reconcile_leaves_a_target_mid_apply_alone(session_factory: async_sessionmaker[AsyncSession]) -> None:
@@ -314,10 +323,40 @@ async def test_an_interrupted_run_whose_rollback_is_still_armed(
 
 async def test_an_interrupted_run_whose_rollback_fired(session_factory: async_sessionmaker[AsyncSession]) -> None:
     fabric = Fabric()
-    _, _, run = await stuck_run(session_factory, fabric)
+    _, plan, run = await stuck_run(session_factory, fabric)
     await fabric.core_a.add("system/script", {"name": script_name(apply_job.run_name(run)), "comment": FIRED})
+
+    assert await apply_job.recover(session_factory, fabric.sources()) == 1
+
+    state = "Its rollback fired, and the device is as it was before the plan."
+    stored = await recovered(session_factory, run)
+    assert stored.status == "interrupted" and stored.finished_at is not None and stored.log == ["interrupted"]
+    assert stored.detail == f"The worker stopped during the apply. {state}"
+    assert await plan_status(session_factory, plan) == "failed"
+    async with session_factory() as s:
+        (alert,) = await alerts.open_alerts(s, "target:core-a:apply")
+    assert alert.severity == "critical" and alert.message == f"The apply to core-a was interrupted. {state}"
+    # Recorded, so the spent script is taken off the device.
+    assert fabric.core_a.state["system/script"] == []
+
+
+async def test_a_fired_rollback_that_left_the_device_otherwise_says_so(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    # The script marks itself fired even when its ops failed: here the change is still in place.
+    fabric = Fabric()
+    _, _, run = await stuck_run(session_factory, fabric)
+    row(fabric.core_a.state, "interface/vrrp", name="vrrp200-v4")["priority"] = "200"
+    await fabric.core_a.add("system/script", {"name": script_name(apply_job.run_name(run)), "comment": FIRED})
+
     await apply_job.recover(session_factory, fabric.sources())
-    assert "rollback fired" in (await recovered(session_factory, run)).detail
+
+    stored = await recovered(session_factory, run)
+    assert stored.detail == (
+        "The worker stopped during the apply. Its rollback fired, but the device isn't as it was before the plan. "
+        "Check the device now."
+    )
+    assert [r["name"] for r in fabric.core_a.state["system/script"]] == [script_name(apply_job.run_name(run))]
 
 
 async def test_a_run_whose_lock_is_held_is_still_running_and_left_alone(
@@ -344,7 +383,9 @@ async def test_the_worker_runs_a_queued_apply(
     async with session_factory.begin() as s:
         stored = await s.get(Plan, plan.id)
         assert stored is not None
-        await apply_job.request(s, stored)
+        # As the API does it (app/api/plans.py): the request on the plan, then the job.
+        await approvals.request_apply(s, stored, "ada")
+        await queue.enqueue(s, "apply", target_id=stored.target_id, plan_id=stored.id)
         # The reconcile the drift queued isn't the job under test.
         await s.execute(update(Job).where(Job.kind == "reconcile").values(status="done"))
     # The worker's apply uses the real clock by default: give it the fake device's.
@@ -454,3 +495,154 @@ async def test_a_plan_seen_again_shows_todays_guards_and_loses_an_approval_that_
         assert stored_target is not None
         cleared = await plan_service.record(s, stored_target, draft, 1)
     assert cleared is not None and cleared.guard_violations == []
+
+
+# --- What the full review found --------------------------------------------------------------------------------
+
+
+async def test_a_run_isnt_settled_while_its_rollback_is_still_armed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    # The worker died after writing the change: core-a reads as NetBox says, and reverts at T+N or at its next boot.
+    fabric = Fabric()
+    _, _, run = await stuck_run(session_factory, fabric)
+    name = apply_job.run_name(run)
+    device = fabric.core_a
+    row(device.state, "interface/vrrp", name="vrrp200-v4")["priority"] = "200"
+    await device.add("system/script", {"name": script_name(name), "source": ""})
+    for scheduler in scheduler_names(name):
+        await device.add("system/scheduler", {"name": scheduler, "start-time": "startup"})
+    await apply_job.recover(session_factory, fabric.sources())
+
+    await reconcile.run(session_factory, fabric.sources())
+
+    assert (await recovered(session_factory, run)).settled_at is None
+    async with session_factory() as s:
+        assert [a.severity for a in await alerts.open_alerts(s, "target:core-a:apply")] == ["critical"]
+
+    # Someone removed the entries by hand: now in sync means it stays that way.
+    device.state["system/scheduler"].clear()
+    await reconcile.run(session_factory, fabric.sources())
+    assert (await recovered(session_factory, run)).settled_by == run_service.BY_RECONCILE
+    async with session_factory() as s:
+        assert await alerts.open_alerts(s, "target:core-a:apply") == []
+
+
+async def test_a_plan_being_applied_cant_be_rejected_or_applied_again(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fabric = Fabric()
+    _, plan, _ = await stuck_run(session_factory, fabric)
+    async with session_factory.begin() as s:
+        stored = await s.get(Plan, plan.id)
+        assert stored is not None
+        for decide in (approvals.reject, approvals.request_apply):
+            with pytest.raises(approvals.ApprovalError) as refused:
+                await decide(s, stored, "bob")
+            assert refused.value.error_code == "plan_being_applied"
+    assert await plan_status(session_factory, plan) == "approved"
+
+
+async def test_a_plan_closed_before_arming_isnt_applied(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    fabric = Fabric()
+    target, plan = await approved(session_factory, fabric)
+    real = fabric.sources()
+
+    async def snapshot() -> dict[str, Any]:
+        # The run is stored by now. The plan is closed meanwhile, as when its target stops being managed.
+        async with session_factory.begin() as s:
+            await s.execute(update(Plan).where(Plan.id == plan.id).values(status="superseded"))
+        return await real.snapshot()
+
+    run = await apply_job.run(
+        session_factory, replace(real, snapshot=snapshot), target.id, plan_id=plan.id, clock=fabric.core_a.timer
+    )
+
+    assert run.status == "refused" and "the plan is superseded now" in run.detail
+    assert fabric.core_a.writes == []
+    assert await plan_status(session_factory, plan) == "superseded"
+
+
+async def test_a_run_never_overwrites_a_plan_that_isnt_approved_any_more(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fabric = Fabric()
+    target, plan = await approved(session_factory, fabric)
+    device = fabric.core_a
+
+    async def closed_meanwhile(seconds: float) -> None:
+        device.timer.t += seconds
+        async with session_factory.begin() as s:
+            await s.execute(update(Plan).where(Plan.id == plan.id).values(status="superseded"))
+
+    device.timer.sleep = closed_meanwhile
+
+    run = await apply(session_factory, fabric, target, plan)
+
+    assert run.status == "kept", run.log
+    assert await plan_status(session_factory, plan) == "superseded"
+
+
+async def test_a_run_left_applying_on_the_same_core_refuses_the_next_apply(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    # Its worker died and recovery hasn't marked it yet: what it left on the device isn't known.
+    fabric = Fabric()
+    target, plan, _ = await stuck_run(session_factory, fabric)
+    run = await apply(session_factory, fabric, target, plan)
+    assert run.status == "refused" and "core-a's last apply was cut short and isn't recovered yet" in run.detail
+    assert fabric.core_a.writes == []
+
+
+async def test_a_session_that_fails_to_close_doesnt_turn_kept_into_refused(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fabric = Fabric()
+    target, plan = await approved(session_factory, fabric)
+    real = fabric.sources()
+    assert real.connect is not None
+    opened = 0
+
+    @asynccontextmanager
+    async def connect(t: Target) -> AsyncIterator[Any]:
+        nonlocal opened
+        opened += 1
+        first = opened == 1
+        async with real.connect(t) as device:  # type: ignore[misc]
+            yield device
+        if first:
+            raise RouterOSError("the connection was gone already")
+
+    run = await apply_job.run(
+        session_factory, replace(real, connect=connect), target.id, plan_id=plan.id, clock=fabric.core_a.timer
+    )
+
+    assert run.status == "kept", run.detail
+    assert await plan_status(session_factory, plan) == "applied"
+
+
+async def test_a_refusal_has_its_own_alert_and_goes_once_an_apply_starts(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fabric = Fabric()
+    target, _ = await approved(session_factory, fabric)
+    device = fabric.core_a
+    async with session_factory.begin() as s:
+        await alerts.raise_alert(
+            s, dedup_key="target:core-a:apply:x", topic="target:core-a:apply", severity="critical", message="failed"
+        )
+    await device.add("system/scheduler", {"name": "sharpwire-rb-old-boot", "start-time": "startup"})
+
+    run = await apply(session_factory, fabric, target)
+
+    # Refused by the engine, after its run started: a warning beside the critical alert, never in its place.
+    assert run.status == "refused" and "sharpwire-rb-old-boot" in run.detail
+    async with session_factory() as s:
+        found = {a.topic: a.severity for a in await alerts.open_alerts(s, "target:core-a:apply")}
+    assert found == {"target:core-a:apply": "critical", "target:core-a:apply-refused": "warning"}
+
+    device.state["system/scheduler"].clear()
+    run = await apply(session_factory, fabric, target)
+    assert run.status == "kept", run.log
+    async with session_factory() as s:
+        assert await alerts.open_alerts(s, "target:core-a:apply") == []

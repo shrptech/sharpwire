@@ -10,7 +10,7 @@ Push and drift detection share one pipeline: a non-empty plan means the target d
 2. **Validate.** Per-target checks and cross-target checks on the intent. The hard guards run on the diff's ops (step 6).
 3. **Render.** The driver turns intent into its own objects. For RouterOS: resources keyed by natural keys, never `.id`.
 4. **Fetch live state.** Read via RouterOS REST. Normalize, then drop dynamic entries and the driver's baseline.
-5. **Diff.** Object-level add, set and remove, plus move ops for ordered lists. Ops are sorted by dependency and make-before-break: adds and sets first, referenced objects before the objects that use them, then removes, dependents first. The inverse ops come from simulating the plan on the live state and diffing back to it, and the same simulation proves the plan converges: diffing its result against the render gives no ops.
+5. **Diff.** Object-level add, set and remove, plus move ops for ordered lists. Ops are sorted by dependency and make-before-break: adds and sets first, referenced objects before the objects that use them, then removes, dependents first. A `set`, `remove` or `move` names its row by the key as the device spells it (an IPv6 address, the order of a list), since a write finds its row by exact match. The inverse ops come from simulating the plan on the live state and diffing back to it. The same simulation checks that every plan converges: diffing its result against the render must give no ops, and a plan that doesn't is refused as a fault in the diff, since applying it could only end in a rollback.
 6. **Plan.** Immutable and hashed. It holds the NetBox changelog position it was built from, a live-state fingerprint, ordered ops, inverse ops, a readable diff, and any [plan warnings](02-intent-model.md#plan-warnings).
 
 Each driver pins the RouterOS versions it supports and refuses to plan against anything else.
@@ -19,10 +19,10 @@ Each driver pins the RouterOS versions it supports and refuses to plan against a
 
 - **One open plan per target.** A new plan supersedes the target's previous unapproved one. The same plan seen again (same hash: target, ops and live-state fingerprint) is kept, so drift seen every 5 minutes is one plan. An empty plan supersedes the open one with nothing: the target is back in sync.
 - **One kind of plan.** sharpwire doesn't classify plans as intent or drift. The plan records the NetBox changelog position it was built from, so the approver can look up what changed in NetBox since; showing those entries in the plan comes [later](later.md).
-- **Rejection.** A rejected plan is recorded by its hash, and the same hash isn't raised again.
-- **Approved.** An approved plan stays the target's current plan while the same plan is seen again. A different one supersedes it, so an approval is for exactly one plan. After an apply it ends `applied` (kept) or `failed` (rolled back or interrupted); the runs that applied it are recorded with it.
+- **Rejection.** A rejected plan is recorded by its hash, and the same hash isn't raised again while the device and NetBox stay as they were. Once the target is seen in any other state (in sync, or another plan), the rejection is over: the same drift coming back later is a new plan. A plan can't be rejected, or asked to apply again, while it's being applied.
+- **Approved.** An approved plan stays the target's current plan while the same plan is seen again. A different one supersedes it, so an approval is for exactly one plan. After an apply it ends `applied` (kept) or `failed` (rolled back or interrupted); the runs that applied it are recorded with it. A run only ever ends an approved plan: one closed meanwhile keeps its status.
 - **Stale.** If the device or NetBox changed before apply, the approval is void and the recomputed plan needs a fresh one ([Stale check](05-apply-and-rollout.md#stale-check)).
-- **Mid-apply.** A reconcile doesn't plan a target with an apply in progress.
+- **Mid-apply.** A reconcile doesn't plan a target with an apply in progress, and drops what it read if an apply started or ended while it was reading: the apply stores its run, and the reconcile its plan, under the same lock on the target's row.
 - **Seen again.** A plan found again unchanged (same hash) takes the guard violations and warnings of today's draft: what the guards see (NetBox's addresses in use, the BGP connections, which core is master) can change without the ops changing. An approved plan that now breaks a guard goes back to open, its approval and apply request void.
 
 ## Validation

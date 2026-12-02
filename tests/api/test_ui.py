@@ -46,6 +46,8 @@ async def test_approve_and_apply_from_the_plan_page(
     await browser.post(f"/plans/{plan_id}/apply", data={"csrf_token": csrf(page.text)})
     page = await browser.get(f"/plans/{plan_id}")
     assert "The apply is queued" in page.text
+    # While it's being applied the page offers neither Apply nor Reject: both would be refused.
+    assert "Apply to core-a" not in page.text and f"/plans/{plan_id}/reject" not in page.text
     async with session_factory() as s:
         actions = list(await s.scalars(select(AuditLog.action).order_by(AuditLog.occurred_at)))
     assert actions == ["login", "approve", "apply"]

@@ -48,6 +48,8 @@ class Plan(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     last_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
+    # When a different plan, or none, took its place. On a rejected plan: when the target was next seen in any other
+    # state, which ends the rejection (app/services/plans.py).
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Who approved or rejected it, and when (a person logged in through Kanidm).
     decided_by: Mapped[str | None] = mapped_column(String)

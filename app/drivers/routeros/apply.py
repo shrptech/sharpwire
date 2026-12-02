@@ -7,10 +7,12 @@ RouterOS has no candidate config and no commit-confirm, so every apply runs the 
    rest is kept in the run's record), and record the health baseline.
 3. Upload the rollback script (app/drivers/routeros/script.py) and parse-check it, then arm two scheduler entries:
    one-shot at T+N, and `startup`. From here on, losing the session reverts the change by itself.
-4. Apply the ops in plan order, each by natural key.
+4. Apply the ops in plan order, each by natural key. Before each op, check there's time left and the rollback is
+   still pending: an op written after the rollback fired would have nothing armed behind it.
 5. Open a new session, then check health until it matches the baseline or the deadline, well inside T+N, passes.
 6. Disarm only if the change is there, the rollback is still pending and there's time left; then look once more.
-   Otherwise, run the rollback now and read its marker.
+   Otherwise, run the rollback now and read its marker. Once disarmed, nothing rolls back any more: a look that
+   fails is tried again, and then reported as unconfirmed.
 
 All three disarm conditions come from a run by hand where slow checks overran the timer, the rollback fired, and
 the run was reported as kept. The engine never resumes a run: whatever happens, it ends with the change kept, the
@@ -50,6 +52,8 @@ POLL = timedelta(seconds=5)
 TIMER_TOLERANCE = timedelta(seconds=30)
 # How long to wait for a rollback run on demand to leave its marker.
 ROLLBACK_WAIT = timedelta(seconds=30)
+# How many times to read the device after disarming, before saying the change couldn't be confirmed.
+LOOKS_AFTER_DISARM = 3
 
 Status = Literal["stale", "refused", "kept", "rolled_back", "rollback_failed"]
 
@@ -75,6 +79,12 @@ class Device(Protocol):
 
 
 Connect = Callable[[], AbstractAsyncContextManager[Device]]
+
+
+async def armed_rollbacks(device: Device) -> list[str]:
+    """Rollback scheduler entries any run left on the device. One left armed still fires, at its time or at boot."""
+    rows = await device.rows("system/scheduler", None, ("name",))
+    return sorted(r.get("name", "") for r in rows if r.get("name", "").startswith(PREFIX))
 
 
 @dataclass(frozen=True)
@@ -277,6 +287,9 @@ class Apply:
             if self.result.status == "kept":
                 # Kept, and only tidying up failed: the change stays and nothing is armed.
                 return self.result
+            if self._disarmed:
+                self._unconfirmed(str(exc))
+                return self.result
             try:
                 await self._roll_back(f"the apply failed unexpectedly ({exc})")
             except Exception:
@@ -286,6 +299,9 @@ class Apply:
 
     # Something was written to the device (the script, a scheduler entry, an op), so "nothing changed" is off.
     _touched: bool = False
+    # Both scheduler entries were removed after a good apply: from here on nothing may roll back.
+    _disarmed: bool = False
+    # When the one-shot fires, on the device's clock. datetime.min until the timer is armed.
     _at: datetime = datetime.min
     # The controller's time when the device clock was read for T+N: every deadline counts from here.
     _started: float = 0.0
@@ -297,7 +313,7 @@ class Apply:
             r.status, r.detail = "stale", "The device changed since the plan was made. Approve the new plan."
             self.note("stale: the live state changed since the plan")
             return r
-        leftovers = await self._leftovers()
+        leftovers = await armed_rollbacks(self.device)
         if leftovers:
             r.detail = (
                 "Nothing was changed: the device still has rollback entries from an earlier run "
@@ -325,6 +341,12 @@ class Apply:
 
         try:
             for n, op in enumerate(self.ops, start=1):
+                # Slow writes must not run into the timer: an op written after the rollback fired has nothing armed.
+                written = f"with {n - 1} of {len(self.ops)} ops written"
+                if self.clock.now() > deadline:
+                    raise _Abort(f"no time left before the rollback fires, {written}")
+                if not await self._pending():
+                    raise _Abort(f"the rollback isn't pending any more, {written}")
                 try:
                     await write(self.device, op)
                 except RouterOSError as exc:
@@ -339,11 +361,6 @@ class Apply:
     @staticmethod
     def _check_name(op: Op) -> str:
         return f"{op.path} {op.key.get('name', '')}"
-
-    async def _leftovers(self) -> list[str]:
-        """Rollback entries any run left on the device. One left armed would replay old inverse ops over new config."""
-        rows = await self.device.rows("system/scheduler", None, ("name",))
-        return sorted(r.get("name", "") for r in rows if r.get("name", "").startswith(PREFIX))
 
     async def _arm(self) -> bool:
         """Upload, parse-check and arm the rollback, and check when it fires. False, with nothing left behind, if any of
@@ -450,12 +467,17 @@ class Apply:
             raise _Abort("no time left before the rollback fires")
         for name in scheduler_names(self.run):
             await self.device.remove("system/scheduler", {"name": name})
+        self._disarmed = True
         self.note("disarmed")
         # One more look: a rollback that fired in between leaves the marker and undoes the change.
-        if await self._fired():
+        try:
+            fired, missing = await self._look_after_disarm()
+        except RouterOSError as exc:
+            self._unconfirmed(exc.detail)
+            return
+        if fired:
             await self._settle_rollback("the rollback fired just before it was disarmed")
             return
-        missing = await self._converged()
         if missing:
             r.status = "rollback_failed"
             r.detail = (
@@ -466,12 +488,43 @@ class Apply:
             return
         r.status, r.detail = "kept", f"Applied {len(self.ops)} changes and kept them."
         self.note("kept")
-        # Tidying up can fail without undoing anything: the script is inert once its entries are gone.
+        await self._remove_spent_script()
+
+    async def _look_after_disarm(self) -> tuple[bool, list[Op]]:
+        """Whether the rollback fired, and what of the change is missing. Nothing is armed any more, so a read that
+        fails is tried again: rolling back a healthy change over one lost answer would be worse."""
+        for attempt in range(1, LOOKS_AFTER_DISARM + 1):
+            try:
+                return await self._fired(), await self._converged()
+            except RouterOSError:
+                if attempt == LOOKS_AFTER_DISARM:
+                    raise
+                logger.warning("apply %s: reading the device after disarming failed", self.run, exc_info=True)
+                await self.clock.sleep(POLL.total_seconds())
+        raise AssertionError("unreachable")
+
+    def _unconfirmed(self, why: str) -> None:
+        r = self.result
+        r.status = "rollback_failed"
+        r.detail = (
+            "The changes were applied and the rollback disarmed, but the device couldn't be read afterwards to "
+            f"confirm it ({why}). Nothing is armed and nothing was rolled back. Check the device: the next reconcile "
+            "plans whatever differs."
+        )
+        self.note("disarmed, but the device couldn't be read to confirm the change")
+
+    async def _remove_spent_script(self) -> None:
+        """Tidying up can fail without undoing anything: the script is inert once its entries are gone."""
         try:
             await self.device.remove("system/script", {"name": script_name(self.run)})
-        except RouterOSError:
+        except Exception:
             logger.warning("apply %s: removing the spent rollback script failed", self.run, exc_info=True)
             self.note("the spent rollback script is still on the device")
+
+    def _timer(self) -> str:
+        if self._at == datetime.min:
+            return "No rollback timer was armed yet"
+        return f"The armed entries still fire at {self._at:%H:%M:%S} device time and at boot"
 
     async def _roll_back(self, why: str) -> None:
         self.note(f"rolling back: {why}")
@@ -487,8 +540,7 @@ class Apply:
             r = self.result
             r.status = "rollback_failed"
             r.detail = (
-                f"Rolling back failed: {why}, and the rollback left no marker. The armed entries still fire at "
-                f"{self._at:%H:%M:%S} device time and at boot: check the device now."
+                f"Rolling back failed: {why}, and the rollback left no marker. {self._timer()}: check the device now."
             )
             self.note("the rollback left no marker")
 
@@ -499,6 +551,7 @@ class Apply:
         if await self._as_before() and not armed:
             r.status, r.detail = "rolled_back", f"Rolled back: {why}. The device is as it was before the plan."
             self.note("rolled back")
+            await self._remove_spent_script()
             return
         left = f" Still armed: {', '.join(armed)}." if armed else ""
         r.status = "rollback_failed"
@@ -512,24 +565,44 @@ class Apply:
         """The device can't be reached, as when a change cut sharpwire's own session: wait for its own timer, then
         look again before deciding."""
         r = self.result
-        wait = self._started + (self.rollback_after + DISARM_MARGIN).total_seconds() - self.clock.now()
-        self.note(f"can't reach the device: waiting {max(int(wait), 0)} s for its own rollback at T+N")
-        if wait > 0:
-            await self.clock.sleep(wait)
+        timed = self._at != datetime.min
+        if timed:
+            wait = self._started + (self.rollback_after + DISARM_MARGIN).total_seconds() - self.clock.now()
+            self.note(f"can't reach the device: waiting {max(int(wait), 0)} s for its own rollback at T+N")
+            if wait > 0:
+                await self.clock.sleep(wait)
+        else:
+            self.note("can't reach the device, and no rollback timer was armed yet")
+        reached = False
         try:
             async with self.connect() as fresh:
                 self.device = fresh
                 if await self._fired():
                     await self._settle_rollback(f"{why}; the device rolled itself back at T+N")
                     return
+                reached = True
         except Exception:
-            logger.warning("apply %s: the device is still unreachable after T+N", self.run, exc_info=True)
+            logger.warning("apply %s: the device is still unreachable", self.run, exc_info=True)
         r.status = "rollback_failed"
-        r.detail = (
-            f"{why[0].upper()}{why[1:]}, and the device couldn't be reached to roll back, or to check its own "
-            f"rollback after T+N ({self._at:%H:%M:%S} device time). Reach it another way and check it now."
-        )
-        self.note("unreachable after T+N")
+        start = f"{why[0].upper()}{why[1:]}, and the device couldn't be reached to roll back"
+        if not timed:
+            r.detail = (
+                f"{start}. No rollback timer was armed yet, so at most the rollback script was written. Reach it "
+                "another way and check it now."
+            )
+            self.note("unreachable, with no timer armed")
+        elif reached:
+            r.detail = (
+                f"{start}. It answers again after T+N ({self._at:%H:%M:%S} device time), but its own rollback hasn't "
+                "fired: the change may be in place with the rollback still armed. Check it now."
+            )
+            self.note("reachable after T+N, but the rollback hasn't fired")
+        else:
+            r.detail = (
+                f"{start}, or to check its own rollback after T+N ({self._at:%H:%M:%S} device time). Reach it another "
+                "way and check it now."
+            )
+            self.note("unreachable after T+N")
 
     async def _clean_up(self) -> None:
         for name in scheduler_names(self.run):

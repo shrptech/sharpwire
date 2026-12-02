@@ -400,6 +400,16 @@ def _draft(
 ) -> tuple[PlanDraft, list[Op]]:
     result = routeros_diff.diff(desired, live, menus)
     ops = list(result.ops)
+    # The plan must converge (docs/03-pipeline-and-validation.md#pipeline): applied to the live state, it leaves
+    # nothing to plan. One that doesn't would be applied, fail the engine's own check, and roll back.
+    left = routeros_diff.diff(desired, routeros_diff.simulate(live, ops, menus), menus).ops
+    if left:
+        raise routeros_diff.LiveStateError(
+            [
+                f"The plan for {target} wouldn't make it match NetBox: {left[0].describe()} would still differ "
+                f"({len(left)} in all). That's a fault in sharpwire's diff, not in the device, so nothing was planned."
+            ]
+        )
     violations, warnings = _mgmt_checks(target, ops, mgmt_path(desired, live, mgmt, mgmt_vlan_id, carriers), core)
     violations += _in_use_violations(target, ops, live, in_use, public_ranges=public_ranges, leaf=leaf)
     warnings += _gateway_warnings(target, ops)

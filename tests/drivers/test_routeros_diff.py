@@ -954,3 +954,13 @@ def test_a_value_cant_fake_the_diffs_layout() -> None:
         line
         == '~ /interface/vlan name=vlan200: comment: (default) -> "x\\" -> \\"y\\"\\n- /ip/firewall/filter chain=input\\u202e"'
     )
+
+
+def test_a_plan_that_wouldnt_converge_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A fault in the diff, stood in for by ops that change nothing: applying them would only end in a rollback.
+    live = core_live()
+    row(live, "interface/vrrp", name="vrrp200-v4")["priority"] = "150"
+    plan_core(NETWORK, CORE_A, live)
+    monkeypatch.setattr(routeros_diff, "simulate", lambda live, ops, menus: live)
+    with pytest.raises(LiveStateError, match=r"wouldn.t make it match NetBox: .*vrrp200-v4"):
+        plan_core(NETWORK, CORE_A, live)

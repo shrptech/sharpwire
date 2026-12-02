@@ -36,11 +36,11 @@ v1 stores alerts in an `alerts` table and shows them in the UI. The JSON API ser
 | Event | Severity |
 | --- | --- |
 | Rollout failed, rollback fired, run interrupted (topic `target:<name>:apply`, withdrawn when the run is settled or a later run is kept) | critical |
-| An apply refused, before or after its run started (topic `target:<name>:apply-refused`) | warning |
+| An apply refused, before or after its run started (topic `target:<name>:apply-refused`, one per target, withdrawn when a later apply to it starts or it reads in sync) | warning |
 | Reconcile overdue for a target | critical |
 | A target differs from NetBox | warning |
 | A target can't be read or planned, or NetBox can't be read | warning |
-| A check against live state fails | warning; two VRRP masters or none is critical |
+| A check against live state fails (withdrawn when it passes, or when it needs a device that's no longer managed) | warning; two VRRP masters or none is critical |
 
 **Known gap:** nothing pages anyone, and a dead controller raises nothing. That's acceptable while every change is made by a person in the UI. Alertmanager is the first thing to add when that stops being true ([later](later.md#alerting-and-credentials)).
 

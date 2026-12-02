@@ -1,6 +1,7 @@
 """Approve, reject and apply through the API, with the audit log (docs/06-drift-and-approvals.md#approvals)."""
 
 import copy
+import uuid
 from collections.abc import AsyncIterator
 
 import httpx
@@ -130,6 +131,54 @@ async def test_a_rejected_plan_isnt_raised_again(
     await reconcile.run(session_factory, sources(devices))
     async with session_factory() as s:
         assert await s.scalar(select(Plan).where(Plan.status == "open")) is not None
+
+
+@pytest.mark.parametrize("between", ["another plan", "in sync"])
+async def test_a_rejection_ends_once_the_target_is_seen_in_another_state(
+    person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession], between: str
+) -> None:
+    devices = Devices()
+    in_sync = copy.deepcopy(devices.live["core-a"])
+    plan_id = await drift(session_factory, devices)
+    drifted = copy.deepcopy(devices.live["core-a"])
+    await person_api.post(f"/api/plans/{plan_id}/reject")
+
+    if between == "in sync":
+        devices.live["core-a"] = in_sync
+    else:
+        devices.live["core-a"]["interface/vrrp"][0]["priority"] = "150"
+    await reconcile.run(session_factory, sources(devices))
+    # Back to exactly what was rejected, some time later: it's raised again, not hidden for good.
+    devices.live["core-a"] = drifted
+    await reconcile.run(session_factory, sources(devices))
+
+    async with session_factory() as s:
+        rejected = await s.get(Plan, uuid.UUID(plan_id))
+        again = await s.scalar(select(Plan).where(Plan.status == "open"))
+    assert rejected is not None and again is not None
+    assert again.hash == rejected.hash and again.id != rejected.id and rejected.status == "rejected"
+    alerts = (await person_api.get("/api/alerts", headers=TOKEN)).json()
+    assert [a["topic"] for a in alerts["items"]] == ["target:core-a:drift"]
+
+
+async def test_a_plan_whose_apply_is_queued_cant_be_rejected_or_applied_again(
+    person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    plan_id = await drift(session_factory)
+    await person_api.post(f"/api/plans/{plan_id}/approve")
+    assert (await person_api.post(f"/api/plans/{plan_id}/apply")).status_code == 202
+
+    for action in ("apply", "reject"):
+        refused = await person_api.post(f"/api/plans/{plan_id}/{action}")
+        assert refused.status_code == 409 and refused.json() == {
+            "detail": "The plan is being applied. Wait for its run to finish.",
+            "error_code": "plan_being_applied",
+        }
+    async with session_factory() as s:
+        assert list(await s.scalars(select(Job.status).where(Job.kind == "apply"))) == ["queued"]
+        assert await s.scalar(select(Plan.status)) == "approved"
+    audit = (await person_api.get("/api/audit", headers=TOKEN)).json()
+    assert [e["action"] for e in audit["items"]] == ["apply", "approve"]
 
 
 async def test_an_approved_plan_survives_a_reconcile_that_finds_it_again(

@@ -26,7 +26,7 @@ from app.models.audit import AuditLog
 from app.models.plan import Plan
 from app.models.run import Run
 from app.models.target import Target
-from app.services import alerts, audit, sessions
+from app.services import alerts, approvals, audit, sessions
 from app.services import runs as run_service
 
 router = APIRouter(include_in_schema=False)
@@ -37,6 +37,7 @@ MESSAGES = {
     "plan_not_open": "That plan isn't open any more. The page shows where it is now.",
     "plan_breaks_guard": "The plan breaks a hard guard, which nothing overrides. Make NetBox match the device instead.",
     "plan_not_approved": "Approve the plan before applying it.",
+    "plan_being_applied": "The plan is being applied. Wait for its run to finish.",
     "plan_not_found": "There's no such plan.",
     "alert_not_found": "There's no such alert.",
     "csrf_failed": "The page was out of date. Try again.",
@@ -115,8 +116,9 @@ async def plan_page(request: Request, session: Session, plan_id: uuid.UUID) -> R
         return RedirectResponse("/plans?error=plan_not_found", status_code=303)
     target = await session.get(Target, plan.target_id)
     runs = list(await session.scalars(select(Run).where(Run.plan_id == plan.id).order_by(Run.created_at.desc())))
-    pending = bool(plan.apply_requested_at) and not runs
-    return await _page(request, session, person, "plan.html", plan=plan, target=target, runs=runs, pending=pending)
+    # No Apply or Reject while it's being applied: both would be refused.
+    applying = await approvals.being_applied(session, plan)
+    return await _page(request, session, person, "plan.html", plan=plan, target=target, runs=runs, applying=applying)
 
 
 @router.get("/runs/{run_id}")
