@@ -17,6 +17,10 @@ from app.models.job import Job
 from tests.jobs.test_reconcile import Devices, sources
 
 CAPTURE = json.loads((Path(__file__).parent.parent / "fixtures" / "routeros" / "core-a.live.json").read_text())
+# A lone CHR is master or backup depending on when it was read. Here the fake pair decides (Devices.read).
+for _row in CAPTURE["live"]["interface/vrrp"]:
+    _row.pop("master", None)
+    _row.pop("backup", None)
 TOKEN = {"Authorization": f"Bearer {get_settings().api_token}"}
 
 
