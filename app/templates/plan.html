@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status, when, csrf %}
+{% block title %}Plan for {{ target.name }}{% endblock %}
+{% block main %}
+<h1>Plan for {{ target.name }} {{ status(plan.status) }}</h1>
+<dl>
+  <dt>Found</dt><dd>{{ when(plan.created_at) }}, last seen {{ when(plan.last_seen_at) }}</dd>
+  {% if plan.decided_by %}<dt>{{ 'Rejected' if plan.status == 'rejected' else 'Approved' }} by</dt><dd>{{ plan.decided_by }}, {{ when(plan.decided_at) }}</dd>{% endif %}
+  {% if plan.apply_requested_by %}<dt>Apply asked by</dt><dd>{{ plan.apply_requested_by }}, {{ when(plan.apply_requested_at) }}</dd>{% endif %}
+  <dt>NetBox change</dt><dd>{{ plan.netbox_change_id or 'unknown' }}</dd>
+</dl>
+
+{% for v in plan.guard_violations %}<div class="box bad"><strong>Hard guard:</strong> {{ v }}</div>{% endfor %}
+{% for w in plan.warnings %}<div class="box warn"><strong>{{ w.code | replace('_', ' ') }}:</strong> {{ w.message }}</div>{% endfor %}
+
+<div class="actions">
+{% if plan.status == 'open' and not plan.guard_violations %}
+  <form method="post" action="/plans/{{ plan.id }}/approve">{{ csrf(person) }}<button class="primary">Approve</button></form>
+{% endif %}
+{% if plan.status == 'approved' %}
+  {% if target.kind == 'core' %}
+  <form method="post" action="/plans/{{ plan.id }}/apply">{{ csrf(person) }}<button class="primary">Apply to {{ target.name }}</button></form>
+  {% else %}
+  <span class="muted">Leafs are applied from build step 7. Apply this by hand for now.</span>
+  {% endif %}
+{% endif %}
+{% if plan.status in ('open', 'approved') %}
+  <form method="post" action="/plans/{{ plan.id }}/reject">{{ csrf(person) }}<button class="danger">Reject</button></form>
+{% endif %}
+</div>
+{% if plan.status == 'approved' and pending %}<div class="box">The apply is queued. This page shows the run once it starts.</div>{% endif %}
+
+<h2>Changes</h2>
+<pre>{{ plan.diff }}</pre>
+
+{% if plan.unmanaged %}
+<h2>Rows sharpwire doesn't manage</h2>
+<p class="muted">Reported, never changed.</p>
+<pre>{% for u in plan.unmanaged %}/{{ u.path }} {% for k, v in u.key.items() %}{{ k }}={{ v }} {% endfor %}
+{% endfor %}</pre>
+{% endif %}
+
+<h2>Runs</h2>
+<table>
+<tr><th>Started</th><th>Status</th><th>Asked by</th><th>Detail</th></tr>
+{% for r in runs %}
+<tr><td><a href="/runs/{{ r.id }}">{{ when(r.created_at) }}</a></td><td>{{ status(r.status) }}</td><td>{{ r.requested_by or '' }}</td><td>{{ r.detail }}</td></tr>
+{% else %}
+<tr><td colspan="4" class="muted">Not applied.</td></tr>
+{% endfor %}
+</table>
+
+<details><summary>Inverse ops (what a rollback does)</summary>
+<pre>{% for op in plan.inverse_ops %}{{ op.action }} /{{ op.path }} {{ op.key }} {{ op.fields }}
+{% endfor %}</pre>
+</details>
+{% endblock %}

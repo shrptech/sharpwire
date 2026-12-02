@@ -4,7 +4,7 @@ import re
 import httpx
 import pytest
 
-from app.services.netbox import LIST_QUERIES, PAGE_SIZE, NetBoxError, fetch_intent_snapshot
+from app.services.netbox import LIST_QUERIES, PAGE_SIZE, PUBLIC_ADDRESSES, NetBoxError, fetch_intent_snapshot
 
 URL = "https://netbox.example.invalid"
 TOKEN = "nbt_key.secret"
@@ -16,7 +16,7 @@ def client(handler: httpx.MockTransport) -> httpx.AsyncClient:
 
 def _list_and_offset(request: httpx.Request) -> tuple[str, int]:
     query = json.loads(request.content)["query"]
-    key = next(k for k in LIST_QUERIES if re.search(rf"\b{k}\b", query))
+    key = next(k for k in (*LIST_QUERIES, PUBLIC_ADDRESSES) if re.search(rf"\b{k}\b", query))
     offset = re.search(r"offset: (\d+)", query)
     assert offset is not None
     return key, int(offset.group(1))
@@ -35,7 +35,8 @@ async def test_reads_every_list_page_by_page_with_a_bearer_token() -> None:
     async with client(httpx.MockTransport(handle)) as c:
         snapshot = await fetch_intent_snapshot(URL + "/", TOKEN, c)
 
-    assert snapshot == rows
+    # No public ranges among the rows, so no addresses are read for them.
+    assert snapshot == {**rows, PUBLIC_ADDRESSES: []}
     assert {str(r.url) for r in seen} == {f"{URL}/graphql/"}
     assert {r.headers["Authorization"] for r in seen} == {f"Bearer {TOKEN}"}
     assert len(seen) == len(LIST_QUERIES) * 4  # three pages of rows and an empty one, per list
@@ -44,7 +45,9 @@ async def test_reads_every_list_page_by_page_with_a_bearer_token() -> None:
 def test_every_list_reads_only_fabric_objects() -> None:
     for key, query in LIST_QUERIES.items():
         assert 'tags: {slug: {exact: "sharpwire-managed"}}' in query, key
-        if key != "asn_list":
+        # VLAN groups, FHRP groups and their assignments have no status in NetBox. Devices of every status are read:
+        # a node that isn't active is still the far end of its leaf bonds (the builder keeps only active routers).
+        if key not in ("vlan_group_list", "fhrp_group_list", "fhrp_assignments", "device_list"):
             assert "status: {exact: STATUS_ACTIVE}" in query, key
     assert f"limit: {PAGE_SIZE}" in LIST_QUERIES["device_list"].replace("{page}", f"limit: {PAGE_SIZE}")
 
@@ -76,3 +79,27 @@ async def test_the_token_is_never_logged(response: httpx.Response, caplog: pytes
             await fetch_intent_snapshot(URL, TOKEN, c)
     assert caplog.records
     assert "secret" not in caplog.text
+
+
+async def test_reads_the_addresses_in_the_public_ranges_after_the_ranges() -> None:
+    queries: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        query = json.loads(request.content)["query"]
+        queries.append(query)
+        key, offset = _list_and_offset(request)
+        rows: list[object] = []
+        if key == "role_prefixes":
+            rows = [
+                {"prefix": "198.51.100.0/24", "role": {"slug": "public"}},
+                {"prefix": "2001:db8:ff::/64", "role": {"slug": "loopback"}},
+            ]
+        elif key == PUBLIC_ADDRESSES:
+            rows = [{"address": "198.51.100.10/26", "role": None}]
+        return httpx.Response(200, json={"data": {key: rows[offset:]}})
+
+    async with client(httpx.MockTransport(handle)) as c:
+        snapshot = await fetch_intent_snapshot(URL, TOKEN, c)
+
+    assert snapshot[PUBLIC_ADDRESSES] == [{"address": "198.51.100.10/26", "role": None}]
+    assert 'parent: ["198.51.100.0/24"]' in next(q for q in queries if PUBLIC_ADDRESSES in q)

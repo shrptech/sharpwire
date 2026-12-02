@@ -10,7 +10,7 @@ The bootstrap package for Proxmox nodes. It installs:
 | The boot-time restore | `/etc/systemd/system/sharpwire-restore.service`, enabled |
 | Rollback snapshots and the armed marker | `/var/lib/sharpwire/` (root, 0700) |
 
-The design is in [Drivers](../docs/04-drivers.md#node-targets-host-files) and [Apply and rollout](../docs/05-apply-and-rollout.md#proxmox-nodes).
+The design is in [Drivers](../docs/later-proxmox.md#node-targets-host-files) and [Apply and rollout](../docs/later-proxmox.md#apply-nodes).
 
 ## Install or upgrade
 
@@ -44,10 +44,10 @@ The controller runs `sudo /usr/local/sbin/sharpwire-node <command>` over SSH. Ev
 
 A restore puts back every file it can. Until it's done, the run stays armed, the latest failure goes to `rollback/RUN/restore-failed.json` and the restore exits 1, so the timer unit retries it and the next boot tries again. A file that can't be written stops the attempt before any reload. Once every file is back, failed reloads are retried for 5 attempts in all; then the restore records `rollback/RUN/restored.json` with `complete: false` and clears the marker. A successful one records it with `complete: true`. `status` and `disarm` report both records. The timer's and the boot's restores wait for the lock however long it takes; `disarm` does too, so it never reports `busy` for a rollback that's firing. The 20 newest snapshots are kept. The helper holds no rules: the controller decides what the files should contain and whether the node has drifted.
 
-Writing and applying the files comes in build plan step 6, as a helper upgrade.
+Writing and applying the files comes in the Proxmox targets, after v1, as a helper upgrade.
 
 Everything here is tested without a node (`tests/node/`), on the controller's Python and on 3.13. Checked so far:
-- on a PVE 9 node: the `ifquery -a --format json` and `ifquery -a --check --format json` output `read` returns ([Drivers](../docs/04-drivers.md#node-targets-host-files));
+- on a PVE 9 node: the `ifquery -a --format json` and `ifquery -a --check --format json` output `read` returns ([Drivers](../docs/later-proxmox.md#node-targets-host-files));
 - in a Debian 13 container (systemd 257): `systemd-run` takes the transient restore's `Restart=on-failure`, `RestartSec` and `StartLimitIntervalSec=0`; `install.sh` installs, upgrades and re-keys; `systemd-analyze verify` is clean.
 
 Before the first production install, check on the nested PVE lab:

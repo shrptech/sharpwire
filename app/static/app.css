@@ -1,0 +1,35 @@
+:root { --fg: #1b1f24; --muted: #5d6670; --line: #d8dde3; --bg: #fff; --soft: #f4f6f8; --ok: #1f7a3a; --warn: #9a6200; --bad: #b42318; --link: #0b5cad; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
+header { display: flex; gap: 1.5rem; align-items: center; padding: .6rem 1.5rem; border-bottom: 1px solid var(--line); background: var(--soft); }
+header .brand { font-weight: 600; }
+header nav { display: flex; gap: 1rem; flex: 1; }
+header form { margin: 0; }
+main { max-width: 1100px; margin: 0 auto; padding: 1.5rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1 { font-size: 1.4rem; margin: 0 0 1rem; }
+h2 { font-size: 1.1rem; margin: 1.75rem 0 .5rem; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; font-size: .85rem; }
+pre { background: var(--soft); border: 1px solid var(--line); padding: .75rem; overflow-x: auto; font-size: 13px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+.muted { color: var(--muted); }
+.tag { display: inline-block; padding: 0 .45rem; border-radius: 3px; font-size: .8rem; border: 1px solid var(--line); background: var(--soft); white-space: nowrap; }
+.ok { color: var(--ok); border-color: var(--ok); }
+.warn { color: var(--warn); border-color: var(--warn); }
+.bad { color: var(--bad); border-color: var(--bad); }
+.box { border: 1px solid var(--line); border-left-width: 4px; padding: .6rem .8rem; margin: .5rem 0; }
+.box.warn { border-left-color: var(--warn); }
+.box.bad { border-left-color: var(--bad); }
+.box.ok { border-left-color: var(--ok); }
+.actions { display: flex; gap: .6rem; margin: 1rem 0; }
+.actions form { margin: 0; }
+button { font: inherit; padding: .35rem .9rem; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); cursor: pointer; }
+button.primary { background: var(--link); color: #fff; border-color: var(--link); }
+button.danger { color: var(--bad); border-color: var(--bad); }
+button.link { border: 0; background: none; color: var(--link); padding: 0; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; margin: 0; }
+dt { color: var(--muted); }
+dd { margin: 0; }
+details summary { cursor: pointer; color: var(--link); }

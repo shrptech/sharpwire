@@ -8,7 +8,7 @@ work again. Each function takes the session and leaves committing to the caller.
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, text, update
+from sqlalchemy import Boolean, literal_column, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,19 +17,32 @@ from app.models.job import Job
 
 
 async def enqueue(
-    session: AsyncSession, kind: JobKind, *, target_id: uuid.UUID | None = None, delay_seconds: float = 0
+    session: AsyncSession,
+    kind: JobKind,
+    *,
+    target_id: uuid.UUID | None = None,
+    plan_id: uuid.UUID | None = None,
+    delay_seconds: float = 0,
 ) -> bool:
-    """Queue a job, unless the same kind for the same target is already queued: then that one covers this one.
-    Returns whether a new job was queued.
+    """Queue a job, unless the same kind for the same target is already queued: then that one covers this one. An
+    apply already queued for the target is pointed at `plan_id`, the plan asked for last. Returns whether a new job
+    was queued.
     """
     run_after = datetime.now(UTC) + timedelta(seconds=delay_seconds)
-    statement = (
-        insert(Job)
-        .values(id=uuid.uuid4(), kind=kind, target_id=target_id, status="queued", run_after=run_after)
-        .on_conflict_do_nothing(index_elements=[Job.kind, Job.target_id], index_where=text("status = 'queued'"))
-        .returning(Job.id)
+    insert_job = insert(Job).values(
+        id=uuid.uuid4(), kind=kind, target_id=target_id, plan_id=plan_id, status="queued", run_after=run_after
     )
-    return (await session.execute(statement)).scalar_one_or_none() is not None
+    queued = text("status = 'queued'")
+    if plan_id is not None:
+        statement = insert_job.on_conflict_do_update(
+            index_elements=[Job.kind, Job.target_id], index_where=queued, set_={"plan_id": plan_id}
+        )
+    else:
+        statement = insert_job.on_conflict_do_nothing(index_elements=[Job.kind, Job.target_id], index_where=queued)
+    inserted: bool | None = (
+        await session.execute(statement.returning(literal_column("(xmax = 0)", Boolean).label("inserted")))
+    ).scalar_one_or_none()
+    return bool(inserted)
 
 
 async def claim(session: AsyncSession, lease_seconds: float) -> Job | None:

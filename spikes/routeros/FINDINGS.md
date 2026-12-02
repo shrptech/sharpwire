@@ -7,7 +7,7 @@ Nov 20, 2026. **RouterOS 7.25.1** (newest stable; long-term is 7.24.6), CHR arm6
 | Q | Verdict | Consequence |
 | --- | --- | --- |
 | 1 REST basics | confirmed, with caveats | See REST below |
-| 2 Policies | **refuted** | Minimal set is `read,write,api,rest-api`. `policy` and `test` aren't needed |
+| 2 Policies | **refuted** | Minimal set is `read,write,api,rest-api`. `policy` isn't needed; `test` is, for health-check pings (see 2026-12-02) |
 | 3 Armed rollback | confirmed | Fires, tolerates a failed op, disarms, survives a reboot, with one gap (missed one-shots). `/export` works over REST |
 | 4 BGP | confirmed | `/routing/bgp/instance` exists. A prefix listener accepts several peers with the same AS. All property names in the docs are valid |
 | 5 Filter rules | partly | Order is exposed via `.nextid`. `comment` isn't unique |
@@ -86,7 +86,7 @@ Live JSON:
 
 Note `use-bfd` reads back as `"true"` after being written as `"yes"`: the diff must normalize booleans.
 
-## Recommended doc changes
+## Recommended doc changes (historical: these refer to the EVPN design, before Dec 1, 2026)
 
 - **04, "Rollback support":** policies `read,write,api,rest-api` (+`sensitive`); drop `policy`. Built-in groups are `read`, `write`, `full`.
 - **04, object identity:** filter rules by chain + a sharpwire comment, order from `.nextid`, uniqueness enforced by the driver; BGP sessions by `remote.address`; resolve `.id` per request; delete in dependency order; missing field = default; normalize booleans.
@@ -109,3 +109,57 @@ Note `use-bfd` reads back as `"true"` after being written as `"yes"`: the diff m
 - REST client: `rest.py`
 - Per question: `q2_policies.py`, `cleanup_q2.py`, `q3_rollback.py`, `ids_snapshot.py`, `q4_core.py`
 - Golden check: `golden_apply.py`
+
+## 2026-12-02: IPv4 VRRPv3 with only the virtual address
+
+Question: can a core run IPv4 VRRP on a public VLAN with no IPv4 address of its own there (the "VRRP only" design, as for IPv6)? Two throwaway CHRs (7.25.1, TCG) on a private segment, a Linux netns client tagged in VLAN 200, `version=3 v3-protocol=ipv4 vrid=1 priority=200/100 interval=1s preemption-mode=no`, loopbacks 192.0.2.1/.2 on `lo`. Both CHRs were removed afterwards.
+
+**Answer: no.** RouterOS refuses it. With only the virtual address (as /32 or /26), on both routers:
+
+```
+0 I ;;; No IPv4 address!
+    name="vrrp200-v4" ... interface=vlan200 vrid=1 priority=200 ... version=3 v3-protocol=ipv4
+1  I address=198.51.100.1/26 network=198.51.100.0 interface=vrrp200-v4
+```
+
+No advertisements on the wire (tcpdump: 0 packets), no master, the client's ARP for .1 stays `INCOMPLETE`. The mask on the virtual address makes no difference.
+
+**Smallest fix: an own `/32` on the VLAN interface, and the virtual address with the subnet mask.** The /32 need not be public: `169.254.200.2/32` (A) and `.3/32` (B) work, and the advertisements use it as source:
+
+```
+00:00:5e:00:01:01 > 01:00:5e:00:00:12, vlan 200: 169.254.200.2 > 224.0.0.18: VRRPv3, Advertisement, vrid 1, prio 200, intvl 100cs, addrs: 198.51.100.1
+```
+
+One master, the backup stays backup (only A's adverts on the wire, 29 in 30 s). Routes, master then backup:
+
+```
+DAc 169.254.200.2/32  vlan200     | DAc 169.254.200.3/32  vlan200
+DAc 198.51.100.0/26   vrrp200-v4  | (198.51.100.1/26 on vrrp200-v4 is I, no route)
+```
+
+So the backup still has **no connected route onto the VLAN**; the /32 doesn't bring back the problem the design avoids. The virtual address must carry the mask: with `198.51.100.1/32` on the VRRP interface the master has no route to the subnet (`/ping 198.51.100.10` → `no route`) and the client gets no replies.
+
+- **Client:** `198.51.100.1 lladdr 00:00:5e:00:01:01`; pings to .1 and through it to A's loopback succeed; the master's ARP entry for the client is on `vrrp200-v4`.
+- **Failover, master's VRRP disabled:** B took over, 4 pings lost at 0.2 s (≈0.8 s). Re-enabling A: A stays backup, only B advertises (`preemption-mode=no` holds).
+- **Failover, master's link silently cut** (tap down; the guest sees no carrier loss, so it stays master in isolation): ≈2.8–3.2 s gap (14 and 16 pings lost), matching the master-down interval. When the link returned, the two masters converged on the higher priority: `now BACKUP, got higher priority 200 from 169.254.200.2`. So after a split, priority wins whatever `preemption-mode` says.
+- **IPv6 alongside** (`vrid=2 v3-protocol=ipv6`, `2001:db8:70:200::1/64 advertise=no`, no own global IPv6): both groups master on A and backup on B, IPv6 adverts from A's link-local, virtual MAC `00:00:5e:00:02:02`; v4 and v6 pings and a link-cut failover (16 lost each) behaved the same. B has no IPv6 route for the /64 while backup.
+
+Lab notes:
+- **VLAN directly on a virtio ethernet doesn't receive unicast to the VRRP MAC** (the master's ARP for the client stayed `incomplete` although the client answered to `00:00:5e:00:01:01`). Moving `vlan200` onto a `vlan-filtering` bridge with `ether2` as a tagged port, as the cores are built, fixed it. Probably the virtio MAC filter; not expected on CCR, but use the bridge.
+- **`/ip address set address=` keeps the old `network`**: after changing `198.51.100.2/32` to `169.254.200.2/32` the route stayed `198.51.100.2/32`. Remove and add instead (driver: treat an address change as replace).
+- Changing either router's addresses restarts its VRRP (BACKUP, then master down timer), so changes cause a short failover.
+- One unexplained transient: right after moving `vlan200` onto the bridge on both CHRs, B was master alongside A for about 20 s. Not reproduced in two later split/heal tests.
+- TCG: three CHRs on 4 host CPUs; adverts arrived at 1.00 s ±0.03, RTTs up to 22 ms. Timings are indicative only; failover on hardware needs its own test.
+
+## 2026-12-02: what the apply engine relies on
+
+Checked on the CHR lab (7.25.1) while building `app/drivers/routeros/apply.py`:
+
+- `/system/clock` gives `date` as `YYYY-MM-DD` and `time` as `HH:MM:SS`, in the device's time zone. A one-shot scheduler takes the same `start-date` and `start-time`, with `interval=0s`; a `start-time=startup` entry has no date.
+- Scripts and schedulers created by the service account run with its policies (`policy=read,write`, or empty on the script, which then runs with the scheduler's).
+- `:put [:parse <source>]` returns `(evl …)` for a script that parses, and `expected mtu value (line 1 column 38)` style text for one that doesn't, both with HTTP 200.
+- **`/ping` needs the `test` policy** (500 "not enough permissions (9)" without it). With it, `POST /rest/ping {"address","count","interval"}` returns one row per probe; the last row's `sent` and `received` are the totals, and a timeout row has `status: timeout`.
+- `remove [find …]` matching nothing is not an error, so the rollback's inverse of an add that never happened is harmless.
+- A run whose third op the CHR refused was rolled back by the real script to the exact pre-plan fingerprint; a run left alone was reverted by its one-shot scheduler 40 s after arming, which also removed both entries and set the marker (`changed script settings by scheduler:…`).
+- **RouterOS script takes booleans only as `yes`/`no`**, while REST reads them back as `true`/`false`: `/interface vlan add … disabled="false"` fails with "invalid value of disabled, must be either yes or no". The rollback's inverse ops carry values as read, so a re-added row failed and everything that depended on it with it: a removed public VLAN wasn't restored. The script now writes booleans as yes/no; on the CHR, removing a VLAN interface with both VRRP interfaces and their addresses, plus a field set back to its default, then rolls back to the exact pre-plan fingerprint. The fingerprint check after a rollback caught it as `rollback_failed`.
+- A VRRP interface reads `invalid` ("No IPv4 address!" / "No IPv6 address!") for a moment after it and its addresses are added, and valid a few seconds later. The capture waits 5 s before reading.

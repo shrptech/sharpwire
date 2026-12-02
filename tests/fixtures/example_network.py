@@ -1,123 +1,146 @@
-"""The network doc's example network (docs/network/proxmox-evpn-ipv6-underlay.md), phase 1: three nodes.
+"""The network doc's example network (docs/network/public-vlan-vrrp.md): two cores, the leaf pair, three nodes.
 
 Shaped like NetBox data: interfaces with their MTUs, LAG members, tagged VLANs, and IP addresses with masks.
-Values come from the doc's addressing plan and Appendix A. The cores' own mgmt addresses aren't in the doc; this
-fixture picks ::2/::3.
+Values come from the doc's addressing plan and Steps 1 and 2. Names follow the site standard
+(docs/10-site-standard.md) for the site `lab`; the devices keep the doc's core A and B, leaf A and B.
 
 It's also what the intent builder must produce from the NetBox snapshot of the same network
-(tests/fixtures/netbox/example_network.json), so it's in the builder's canonical order: interfaces by name,
-VLANs by ID, IPv6 addresses first.
+(tests/fixtures/netbox/example_network.json, seeded by netbox-plugin/testing/seed_example_network.py), so it's in
+the builder's canonical order: interfaces by name, VLANs by ID, IPv6 first.
 """
 
 from ipaddress import IPv4Address, IPv4Interface, IPv4Network, IPv6Interface, IPv6Network
 
 from app.intent.models import (
     Core,
+    DirectLink,
     Fabric,
+    FabricVlan,
+    Gateway,
+    GatewayMember,
     Lag,
     Leaf,
+    Loopback,
     Network,
     Node,
     Port,
-    PublicHandoff,
-    PublicRange,
-    UnderlayVlan,
+    PublicGroup,
     VlanInterface,
 )
 
-MGMT, UL_A, UL_B, PUB = 10, 101, 102, 300
-FABRIC_VLANS = (MGMT, UL_A, UL_B, PUB)
+MGMT, LINK, PUB = 10, 4000, 200
+MGMT_NAME, LINK_NAME, PUB_NAME = "lab-infra-mgmt", "lab-infra-link-core-a-core-b", "lab-public-200"
 
 
 def v6(address: str) -> IPv6Interface:
     return IPv6Interface(address)
 
 
-def sfp(n: int) -> Port:
-    return Port(name=f"sfp-sfpplus{n}", mtu=9216, l2mtu=9500)
+def gateway(vid: int, name: str, vrid: int, virtual: IPv4Interface | IPv6Interface) -> Gateway:
+    members = tuple(
+        GatewayMember(device=c, interface=f"vlan{vid}", priority=p) for c, p in (("core-a", 200), ("core-b", 100))
+    )
+    return Gateway(
+        name=f"vlan{vid}-{name}-v{virtual.version}", vlan_id=vid, vrid=vrid, virtual=virtual, members=members
+    )
 
 
 FABRIC = Fabric(
-    overlay_asn=65000,
     mgmt_vlan_id=MGMT,
-    vtep_prefix=IPv6Network("2001:db8:ffff::/64"),
-    underlay=(
-        UnderlayVlan(vlan_id=UL_A, prefix=IPv6Network("2001:db8:101::/64")),
-        UnderlayVlan(vlan_id=UL_B, prefix=IPv6Network("2001:db8:102::/64")),
-    ),
-    handoff=PublicHandoff(
-        vlan_id=PUB,
-        prefix4=IPv4Network("10.250.0.0/24"),
-        prefix6=IPv6Network("2001:db8:250::/64"),
-        asn=4200000100,
-        public_ranges=(
-            PublicRange(prefix=IPv4Network("198.51.100.0/24"), max_len=28),
-            PublicRange(prefix=IPv6Network("2001:db8:70::/48"), max_len=64),
+    core_link_vlan_id=LINK,
+    vlans=(
+        FabricVlan(vlan_id=MGMT, name=MGMT_NAME, role="mgmt", prefixes=(IPv6Network("2001:db8:100::/64"),)),
+        FabricVlan(
+            vlan_id=PUB,
+            name=PUB_NAME,
+            role="public",
+            prefixes=(IPv6Network("2001:db8:70:200::/64"), IPv4Network("198.51.100.0/26")),
         ),
+        FabricVlan(vlan_id=LINK, name=LINK_NAME, role="core-link", prefixes=(IPv6Network("2001:db8:10::/64"),)),
+    ),
+    public_group=PublicGroup(name="lab-public", first=200, last=299),
+    public_ranges=(IPv4Network("198.51.100.0/24"), IPv6Network("2001:db8:70::/48")),
+    loopback_prefix=IPv6Network("2001:db8:ff::/64"),
+    public_addresses_in_use=(IPv4Address("198.51.100.10"),),
+    gateways=(
+        gateway(MGMT, MGMT_NAME, 10, v6("2001:db8:100::1/64")),
+        gateway(PUB, PUB_NAME, 1, IPv4Interface("198.51.100.1/26")),
+        gateway(PUB, PUB_NAME, 2, v6("2001:db8:70:200::1/64")),
     ),
 )
 
 
-def node(i: int) -> Node:
-    return Node(
-        name=f"pve{i}",
+def sfp(n: int, far_device: str = "", far_port: str = "") -> Port:
+    return Port(name=f"sfp-sfpplus{n}", mtu=9216, l2mtu=9500, far_device=far_device, far_port=far_port)
+
+
+def core(name: str, n: int, leaf_port: int) -> Core:
+    other = "core-b" if name == "core-a" else "core-a"
+    return Core(
+        name=name,
         managed=True,
-        asn=4200000010 + i,
-        router_id=IPv4Address(f"10.255.0.{10 + i}"),
-        loopback=v6(f"2001:db8:ffff::{10 + i}/128"),
+        lag=Lag(
+            name="bonding1",
+            members=(sfp(1, "leaf-a", f"sfp-sfpplus{leaf_port}"), sfp(2, "leaf-b", f"sfp-sfpplus{leaf_port}")),
+            mtu=9216,
+            peer=None,
+            tagged_vlans=(MGMT, LINK),
+            description="lab-leaf1-leaf2",
+        ),
+        bridge="bridge1",
+        bridge_description="bridge",
+        loopback=Loopback(interface="lo", address=v6(f"2001:db8:ff::{n + 1}/128"), description=f"{name}-loopback"),
+        direct=DirectLink(
+            port=sfp(4, other, "sfp-sfpplus4").model_copy(update={"description": LINK_NAME + "-direct"}),
+            addresses=(v6(f"2001:db8:10:1::{n}/127"),),
+            description=LINK_NAME + "-direct",
+        ),
         vlan_interfaces=(
-            VlanInterface(name=f"bond0.{MGMT}", vlan_id=MGMT, mtu=1500, addresses=(v6(f"2001:db8:100::{10 + i}/64"),)),
-            VlanInterface(name=f"bond0.{UL_A}", vlan_id=UL_A, mtu=9216, addresses=(v6(f"2001:db8:101::{10 + i}/64"),)),
-            VlanInterface(name=f"bond0.{UL_B}", vlan_id=UL_B, mtu=9216, addresses=(v6(f"2001:db8:102::{10 + i}/64"),)),
+            VlanInterface(name="vlan10", vlan_id=MGMT, mtu=1500, description=MGMT_NAME),
             VlanInterface(
-                name=f"bond0.{PUB}",
+                name="vlan200",
                 vlan_id=PUB,
-                mtu=9216,
-                addresses=(v6(f"2001:db8:250::{10 + i}/64"), IPv4Interface(f"10.250.0.{10 + i}/24")),
+                mtu=1500,
+                addresses=(IPv4Interface(f"169.254.100.{n + 1}/32"),),
+                description=PUB_NAME,
+            ),
+            VlanInterface(
+                name="vlan4000", vlan_id=LINK, mtu=9216, addresses=(v6(f"2001:db8:10::{n}/127"),), description=LINK_NAME
             ),
         ),
     )
 
 
+CORES = (core("core-a", 0, 13), core("core-b", 1, 14))
+
+
+def node(i: int) -> Node:
+    return Node(name=f"pve{i}", managed=True)
+
+
 NODES = tuple(node(i) for i in (1, 2, 3))
 
 
-def core(name: str, asn: int, router_id: str, mgmt: str, underlay: tuple[int, str], pub4: str, pub6: str) -> Core:
-    ul_vlan, ul_address = underlay
-    return Core(
-        name=name,
-        managed=True,
-        asn=asn,
-        router_id=IPv4Address(router_id),
-        lag=Lag(name="bond-leafs", members=(sfp(1), sfp(2)), mtu=9216, tagged_vlans=(MGMT, ul_vlan, PUB)),
-        vlan_interfaces=(
-            VlanInterface(name=f"vlan{MGMT}", vlan_id=MGMT, mtu=1500, addresses=(v6(mgmt),)),
-            VlanInterface(name=f"vlan{ul_vlan}", vlan_id=ul_vlan, mtu=9216, addresses=(v6(ul_address),)),
-            VlanInterface(name=f"vlan{PUB}", vlan_id=PUB, mtu=9216, addresses=(v6(pub6), IPv4Interface(pub4))),
-        ),
-    )
+def leaf_bonds(leaf: str) -> tuple[Lag, ...]:
+    nic = 0 if leaf == "a" else 1
 
-
-CORES = (
-    core(
-        "core-a", 4200000001, "10.255.255.1", "2001:db8:100::2/64", (UL_A, "2001:db8:101::1/64"),
-        "10.250.0.1/24", "2001:db8:250::1/64",
-    ),
-    core(
-        "core-b", 4200000002, "10.255.255.2", "2001:db8:100::3/64", (UL_B, "2001:db8:102::1/64"),
-        "10.250.0.2/24", "2001:db8:250::2/64",
-    ),
-)  # fmt: skip
-
-
-def leaf_bonds() -> tuple[Lag, ...]:
-    def bond(name: str, peer: str, port: int, mlag_id: int, vlans: tuple[int, ...]) -> Lag:
-        return Lag(name=name, members=(sfp(port),), mtu=9216, peer=peer, mlag_id=mlag_id, tagged_vlans=vlans)
+    def bond(name: str, peer: str, port: int, mlag_id: int, vlans: tuple[int, ...], text: str) -> Lag:
+        # NetBox describes some bonds only, so the goldens cover rows with and without a description.
+        far_port = f"nic{nic}" if peer.startswith("pve") else "sfp-sfpplus" + ("1" if leaf == "a" else "2")
+        return Lag(
+            name=name,
+            members=(sfp(port, peer, far_port),),
+            mtu=9216,
+            peer=peer,
+            mlag_id=mlag_id,
+            tagged_vlans=vlans,
+            description=text,
+        )
 
     return (
-        bond("bond-coreA", "core-a", 13, 21, (MGMT, UL_A, PUB)),
-        bond("bond-coreB", "core-b", 14, 22, (MGMT, UL_B, PUB)),
-        *(bond(f"bond-pve{i}", f"pve{i}", i, 10 + i, FABRIC_VLANS) for i in (1, 2, 3)),
+        bond("bonding11", "core-a", 13, 11, (MGMT, LINK), "core-a-bonding1"),
+        bond("bonding12", "core-b", 14, 12, (MGMT, LINK), ""),
+        *(bond(f"bonding10{i}", f"pve{i}", i, 100 + i, (MGMT,), f"pve{i}-bond0") for i in (1, 2, 3)),
     )
 
 
@@ -125,14 +148,22 @@ LEAFS = tuple(
     Leaf(
         name=f"leaf-{x}",
         managed=True,
-        bridge="bridge",
+        bridge="bridge1",
+        bridge_description="bridge",
         peer_link=Lag(
-            name="peer-link", members=(sfp(15), sfp(16)), mtu=9216, peer=f"leaf-{other}", tagged_vlans=FABRIC_VLANS
+            name="bonding1",
+            members=(sfp(15, f"leaf-{other}", "sfp-sfpplus15"), sfp(16, f"leaf-{other}", "sfp-sfpplus16")),
+            mtu=9216,
+            peer=f"leaf-{other}",
+            tagged_vlans=(MGMT, LINK),
+            description=f"leaf-{other}-bonding1",
         ),
-        bonds=leaf_bonds(),
-        mgmt=VlanInterface(name="mgmt", vlan_id=MGMT, addresses=(v6(f"2001:db8:100::{suffix}/64"),)),
+        bonds=leaf_bonds(x),
+        mgmt=VlanInterface(
+            name="vlan10", vlan_id=MGMT, addresses=(v6(f"2001:db8:100::{host}/64"),), description=MGMT_NAME
+        ),
     )
-    for x, other, suffix in (("a", "b", "f1"), ("b", "a", "f2"))
+    for x, other, host in (("a", "b", 21), ("b", "a", 22))
 )
 
 

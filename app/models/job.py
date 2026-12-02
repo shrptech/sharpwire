@@ -34,6 +34,8 @@ class Job(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
     status: Mapped[str] = mapped_column(String, nullable=False, default="queued", server_default=text("'queued'"))
     # None: the job covers every target.
     target_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("targets.id"))
+    # An apply job applies exactly this plan, the one a person asked to apply, or nothing.
+    plan_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("plans.id"))
     run_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status, when, csrf %}
+{% block title %}Run on {{ target.name }}{% endblock %}
+{% block main %}
+<h1>Apply to {{ target.name }} {{ status(run.status) }}</h1>
+<dl>
+  <dt>Plan</dt><dd><a href="/plans/{{ run.plan_id }}">{{ run.plan_id }}</a></dd>
+  <dt>Asked by</dt><dd>{{ run.requested_by or 'unknown' }}</dd>
+  <dt>Started</dt><dd>{{ when(run.created_at) }}</dd>
+  <dt>Finished</dt><dd>{{ when(run.finished_at) if run.finished_at else 'still running' }}</dd>
+</dl>
+{% if needs_settling %}
+<div class="box bad">This run changed {{ target.name }} and didn't end kept, so neither core is applied until it's settled. It settles by itself once {{ target.name }} reads in sync with NetBox. If you've checked the device and it's as it should be, mark it settled.
+<form method="post" action="/runs/{{ run.id }}/settle">{{ csrf(person) }}<button>Mark settled</button></form></div>
+{% elif run.settled_by %}<div class="box">Settled by {{ run.settled_by }}, {{ when(run.settled_at) }}.</div>
+{% endif %}
+{% if run.detail %}<div class="box {{ 'ok' if run.status == 'kept' else 'bad' if run.status in ('rolled_back', 'rollback_failed', 'interrupted') else 'warn' }}">{{ run.detail }}</div>{% endif %}
+
+<h2>Log</h2>
+<pre>{% for line in run.log %}{{ line }}
+{% endfor %}</pre>
+
+{% if checks %}
+<h2>Health</h2>
+<table>
+<tr><th>Check</th><th>Before</th><th>After</th></tr>
+{% for c in checks %}
+<tr><td>{{ c.name }}</td><td>{{ c.before }}</td><td>{% if c.changed %}<span class="tag warn">{{ c.after }}</span>{% else %}{{ c.after }}{% endif %}</td></tr>
+{% endfor %}
+</table>
+{% endif %}
+
+{% if run.removed_rows %}
+<h2>Rows the plan removed, as they were</h2>
+<p class="muted">A rollback re-adds them with sharpwire's fields only; the rest is here to restore by hand.</p>
+<pre>{{ removed }}</pre>
+{% endif %}
+
+{% if run.export %}
+<details><summary>The device's export before the run</summary><pre>{{ run.export }}</pre></details>
+{% endif %}
+{% endblock %}

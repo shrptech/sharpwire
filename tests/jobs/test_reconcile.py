@@ -28,6 +28,10 @@ from tests.fixtures.example_network import example_network
 
 NETWORK = example_network()
 CAPTURE = json.loads((Path(__file__).parent.parent / "fixtures" / "routeros" / "core-a.live.json").read_text())
+# A lone CHR is master or backup depending on when it was read. Here the fake pair decides (Devices.read).
+for _row in CAPTURE["live"]["interface/vrrp"]:
+    _row.pop("master", None)
+    _row.pop("backup", None)
 
 
 class Devices:
@@ -43,7 +47,12 @@ class Devices:
         self.reads.append(target.name)
         if target.name in self.down:
             raise RouterOSError(f"https://[{target.address}]:443/rest didn't answer (ConnectTimeout).")
-        return copy.deepcopy(self.live[target.name])
+        live = copy.deepcopy(self.live[target.name])
+        # A healthy pair: core-a is every gateway's master, core-b the backup, unless a test says otherwise.
+        for r in live.get("interface/vrrp", []):
+            if "master" not in r and "backup" not in r:
+                r["master" if target.name == "core-a" else "backup"] = "true"
+        return live
 
 
 def sources(devices: Devices, snapshot: dict[str, Any] | None = None, netbox_down: bool = False) -> reconcile.Sources:
@@ -72,7 +81,7 @@ async def test_a_fabric_in_sync_has_targets_and_nothing_else(session_factory: as
 
     targets, plans, topics = await state(session_factory)
     assert sorted(targets) == ["core-a", "core-b", "leaf-a", "leaf-b"]
-    assert targets["core-a"].address == "2001:db8:100::2" and targets["core-a"].kind == "core"
+    assert targets["core-a"].address == "2001:db8:ff::1" and targets["core-a"].kind == "core"
     assert all(t.last_reconciled_at is not None for t in targets.values())
     assert plans == [] and topics == []
     assert counts == {"planned": 4, "drifted": 0, "unreadable": 0}
@@ -89,20 +98,20 @@ async def test_drift_is_one_plan_and_one_alert_however_often_its_seen(
 
     _, plans, topics = await state(session_factory)
     assert len(plans) == 1 and plans[0].status == "open" and plans[0].netbox_change_id == 4242
-    assert plans[0].diff.count("l2mtu") == 2
+    assert plans[0].diff.count("l2mtu") == 3
     assert topics == ["target:core-a:drift"]
     async with session_factory() as s:
         (alert,) = await alerts.open_alerts(s)
     assert alert.count == 3 and alert.plan_id == plans[0].id
-    assert alert.message == f"core-a differs from NetBox: 2 changes in plan {plans[0].id}."
+    assert alert.message == f"core-a differs from NetBox: 3 changes in plan {plans[0].id}."
 
 
 async def test_new_drift_supersedes_the_plan_and_its_alert(session_factory: async_sessionmaker[AsyncSession]) -> None:
     devices = Devices()
     devices.live["core-a"] = copy.deepcopy(CAPTURE["live"])
     await reconcile.run(session_factory, sources(devices))
-    conn = next(r for r in devices.live["core-a"]["routing/bgp/connection"] if r["name"] == "pub6")
-    conn["use-bfd"] = "false"
+    vrrp = next(r for r in devices.live["core-a"]["interface/vrrp"] if r["name"] == "vrrp200-v4")
+    vrrp["priority"] = "150"
     await reconcile.run(session_factory, sources(devices))
 
     _, plans, topics = await state(session_factory)
@@ -130,8 +139,9 @@ async def test_a_guard_violation_says_the_plan_cant_be_approved(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     devices = Devices()
-    address = next(r for r in devices.live["core-a"]["ipv6/address"] if r["interface"] == "vlan10")
-    address["address"] = "2001:db8:100::99/64"
+    # The mgmt VLAN interface moved off the bridge: the session to the core would go with it.
+    mgmt = next(r for r in devices.live["core-a"]["interface/vlan"] if r["name"] == "vlan10")
+    mgmt["interface"] = "bonding1"
     await reconcile.run(session_factory, sources(devices))
 
     _, plans, _ = await state(session_factory)
@@ -383,3 +393,35 @@ async def test_a_long_job_keeps_its_lease_and_a_stopped_worker_records_its_job(
     async with session_factory() as s:
         stopped = (await s.scalars(select(Job).where(Job.status == "failed"))).one()
     assert stopped.error == "The worker stopped during the run. It runs again on schedule."
+
+
+async def test_two_masters_raise_one_critical_alert_until_it_heals(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    devices = Devices()
+    for r in devices.live["core-b"]["interface/vrrp"]:
+        if r["name"] == "vrrp10-v6":
+            r["master"] = "true"
+    await reconcile.run(session_factory, sources(devices))
+    await reconcile.run(session_factory, sources(devices))
+
+    async with session_factory() as s:
+        (alert,) = await alerts.open_alerts(s, "fabric:")
+    assert alert.topic == "fabric:vrrp-master" and alert.severity == "critical" and alert.count == 2
+    assert alert.message == "Gateway vrrp10-v6 has 2 masters (core-a, core-b): the cores can't hear each other."
+
+    for r in devices.live["core-b"]["interface/vrrp"]:
+        r.pop("master", None)
+    await reconcile.run(session_factory, sources(devices))
+    async with session_factory() as s:
+        assert await alerts.open_alerts(s, "fabric:") == []
+
+
+async def test_a_live_check_missing_a_target_waits(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    devices = Devices()
+    for r in devices.live["core-b"]["interface/vrrp"]:
+        r["master"] = "true"
+    devices.down.add("core-a")
+    await reconcile.run(session_factory, sources(devices))
+    async with session_factory() as s:
+        assert await alerts.open_alerts(s, "fabric:") == []

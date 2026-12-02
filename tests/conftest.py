@@ -14,11 +14,15 @@ os.environ.setdefault("ROUTEROS_USERNAME", "sharpwire")
 os.environ.setdefault("ROUTEROS_PASSWORD", "test-placeholder-password")
 os.environ.setdefault("ROUTEROS_CA_FILE", "/nonexistent/routeros-ca.pem")
 os.environ.setdefault("API_TOKEN", "test-api-token-placeholder")
+os.environ.setdefault("OIDC_ISSUER", "https://idm.test.invalid/oauth2/openid/sharpwire")
+os.environ.setdefault("OIDC_CLIENT_ID", "sharpwire")
+os.environ.setdefault("OIDC_CLIENT_SECRET", "test-client-secret-placeholder")
+os.environ.setdefault("PUBLIC_URL", "https://sharpwire.test.invalid")
 
 
 # --- The database: the real Postgres from docker compose (never a mocked DB layer, as in sharpstack) --------------
 
-TABLES = "alerts, plans, jobs, targets"
+TABLES = "alerts, audit_logs, login_states, user_sessions, runs, plans, jobs, targets"
 
 
 def _refusal() -> str | None:

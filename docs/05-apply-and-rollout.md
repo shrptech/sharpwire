@@ -1,112 +1,90 @@
 # 5. Apply and rollout
 
-Nov 20, 2026 · Draft
+Dec 1, 2026 · Draft
 
-Every push that can affect the management path arms a rollback on the target before changing anything, so a lost session reverts itself. The rollback fires at T+N unless it's disarmed first: **5 minutes on RouterOS, 10 minutes on Proxmox nodes** (time for `ifreload`, the FRR reload and convergence). If health checks are still running at T+N, the rollback fires and the run is recorded as failed.
+Every push that can affect the management path arms a rollback on the target before changing anything, so a lost session reverts itself. The rollback fires at T+N unless it's disarmed first: **5 minutes on RouterOS**. If health checks are still running at T+N, the rollback fires and the run is recorded as failed.
 
 ## Stale check
 
-At apply time the controller re-fetches live state. If the fingerprint changed, the plan is stale: its approval is void and the recomputed plan needs a fresh one. On the cluster target, the fingerprint covers both the running and the pending SDN config.
+At apply time the controller rebuilds the intent from NetBox, re-reads the target and plans again. If the plan's hash changed, because the device or NetBox changed, the plan is stale: its approval is void and the recomputed plan needs a fresh one. The engine checks the live-state fingerprint once more right before it arms.
 
 ## RouterOS
 
 RouterOS has no candidate config and no commit-confirm.
 
-1. Take an export: `POST /rest/execute {"script":"/export","as-string":""}` returns it in `ret`.
-2. Upload a rollback script built from the plan's inverse ops. Each op runs in its own `:do { } on-error={ }`, so it restores what it can after a partial apply. When it runs, the script removes both scheduler entries and leaves a marker (a comment).
-3. Arm **two** scheduler entries: one-shot at T+N, and `start-time=startup`. A one-shot whose time passes while the router is down never fires; the `startup` entry covers a reboot.
-4. Apply the ops via REST in plan order.
-5. Open a new session to prove reachability, then run health checks.
-6. Disarm by removing both entries.
+1. Refuse if the device still has any `sharpwire-rb-*` scheduler entry from an earlier run: one left armed would replay old inverse ops over newer config.
+2. Take an export: `POST /rest/execute {"script":"/export","as-string":""}` returns it in `ret`. An export that doesn't come back refuses the run.
+3. Upload a rollback script built from the plan's inverse ops, and parse-check it (`:parse`): if it doesn't parse, nothing is armed or changed. Each op runs in its own `:do { } on-error={ }`, so it restores what it can after a partial apply. When it runs, the script removes both scheduler entries and leaves a marker (its comment). It isn't dry-run, since running it marks it as fired.
+4. Arm **two** scheduler entries: one-shot at T+N, and `start-time=startup`. A one-shot whose time passes while the router is down never fires; the `startup` entry covers a reboot. Read the one-shot's `next-run` back: it must be T+N on the device's clock, or a DST change or a clock step would move the rollback silently. A write that fails or times out while arming is cleaned up before the run says nothing changed.
+5. Apply the ops via REST in plan order, each row named by its natural key.
+6. Open a new session to prove reachability, then run health checks.
+7. Disarm by removing both entries.
+
+Before disarming, the controller checks three things, and rolls back if any fails:
+- **the change is there:** the device, read again, diffs empty against the render. Healthy isn't enough: a rollback that already fired leaves a healthy network without the change;
+- **the rollback is still pending**, on the device;
+- **there's time left.** Health checks have a deadline 60 s inside T+N, counted from when the device's clock was read, and a check that overruns fails the run. Disarming is followed by one more look that the change is still there and the marker isn't set.
+
+All three come from a run by hand where slow checks overran the timer, the rollback fired, and the run was reported as kept.
+
+**A run is `rolled_back` only when the device is as it was:** after the marker, the device's fingerprint must equal the one the plan was made from, and both entries must be gone. Otherwise it's `rollback_failed`, "rolled back only in part". **A device that can't be reached** (a change that cut sharpwire's own session) is waited for past T+N and read again: if its own rollback ran and it's as it was, the run is `rolled_back`.
 
 Whether a rollback fired is read from the marker, never from `run-count`, which resets at boot. All of this was verified on RouterOS 7.25.1 (`spikes/routeros/FINDINGS.md`).
 
-**Known limit:** the inverse of a remove re-adds the row with only the fields sharpwire manages. A removed row's other fields (a hand-set hold-time, say) were never read, so a rollback doesn't bring them back. Reading the full row before a remove comes with apply.
+**Known limit:** the inverse of a remove re-adds the row with only the fields sharpwire manages. Before applying, every row the plan removes is read in full and kept in the run's record with the export, so a person can restore its other fields (a hand-set hold-time, say), but the rollback doesn't.
 
-## Proxmox nodes
+The engine is `app/drivers/routeros/apply.py`. On the CHR lab (7.25.1) a kept run, a run whose third op RouterOS refused (rolled back by the real script), and a run left to its 40-second timer (the device reverted it on its own) all ended as planned.
 
-Through the `sharpwire-node` helper:
+### Run statuses
 
-1. Snapshot the managed files **and the generated `/etc/frr/frr.conf`** to `/var/lib/sharpwire/rollback/<run>/`. FRR boots from the generated file, and nothing can regenerate it early at boot.
-2. **Arm:** write the marker (the run and the boot it was armed in) atomically and sync it, then start a transient systemd timer at T+N that restores the snapshot and reloads. The persistent `sharpwire-restore.service` restores the snapshot at boot whenever the marker exists and was written before this boot.
-3. Write the files, validate, and apply ([Drivers](04-drivers.md#node-targets-host-files)).
-4. Open a **new** SSH session to prove reachability, then run health checks.
-5. Disarm: remove the marker, then stop the timer. A timer left behind finds nothing armed and does nothing; the other order could leave a marker that rolls a good apply back at the next boot. Disarm fails if the rollback has fired, even partly.
-
-**When a restore fails**, the node stays armed and the restore is retried, every 30 s by the timer's unit and again at the next boot:
-- a file that can't be written fails the attempt without reloading anything, and is retried until it can be;
-- once every file is back, failed reloads (`ifreload`, sysctl, FRR) are retried for 5 attempts in all. Then the restore stops, recorded as incomplete, and the marker goes: what's left is the controller's alert and a reboot, which starts from the restored files. An FRR that's enabled but stopped (the bad config can leave it failed) is started.
-
-**Known limit:** a sysctl key the bad `90-sdn.conf` set, and the snapshot's doesn't mention, stays set after a restore, at boot too. That matters once node apply exists (step 6), which is when it gets fixed.
-
-The boot-time restore matters because a node that loses corosync while running HA resources fences itself and reboots, and a transient timer doesn't survive that. `sharpwire-restore.service` was tested through a reboot and a hard power-off (`spikes/node-linux/`):
-- `DefaultDependencies=no`, `RequiresMountsFor=/var/lib/sharpwire`, `ConditionPathExists=/var/lib/sharpwire/armed`, `WantedBy=sysinit.target`;
-- `After=local-fs.target systemd-sysctl.service pvenetcommit.service systemd-journald.socket`;
-- `Before=network-pre.target networking.service frr.service pve-sdn-commit.service pve-cluster.service corosync.service`;
-- it re-runs `systemd-sysctl`, deletes `interfaces.new`, creates `/run/network`, removes the marker, and logs to the journal.
-
-Before pushing to a node, the controller requires a quorate cluster, no other node mid-apply, and no SDN apply running.
-
-## Proxmox cluster: SDN
-
-SDN objects can't touch the management path, because mgmt is static on `bond0.10` outside SDN. But an SDN apply reloads networking and FRR on **every node**: it promotes any `interfaces.new` and runs `ifreload -a` on whatever each node's file holds. So an SDN apply takes every node's lock, and is refused while any node:
-- has a pending `interfaces.new`;
-- has a running state that differs from its files: `ifquery --check -a`, plus the controller's default-route and extra-interface checks on what the helper reads;
-- has a managed file that differs from its rendered intent, or an armed rollback.
-
-Under those conditions the per-node reload only re-applies what's already running. That's why the SDN rollback is driven by the controller rather than armed on the target:
-
-1. Take the SDN lock and snapshot the running SDN config.
-2. Stage, compare and apply ([Drivers](04-drivers.md#cluster-target-sdn)).
-3. Check every node's reload task, then run health checks on every managed node, including the post-merge check.
-4. On failure, stage the snapshot back and apply again. PVE commits before reloading, so rolling back always takes a second apply. Subnets left in PVE IPAM are cleaned up by the next plan.
-5. Release the lock.
+| Status | Meaning | Then |
+| --- | --- | --- |
+| `kept` | Applied, healthy, disarmed | The plan is `applied` |
+| `rolled_back` | The rollback ran and the device is as it was | The plan is `failed`; the run needs [settling](#rollout) |
+| `rollback_failed` | The rollback didn't leave the device as it was, left no marker, or the device couldn't be checked | Critical alert. Check the device now, from the run's export and removed rows; the run needs settling |
+| `interrupted` | The worker died mid-run ([crash recovery](#crash-recovery)) | Critical alert, with what the device says about its rollback; needs settling |
+| `stale` | The device or NetBox changed since approval | Nothing written; approve the new plan |
+| `refused` | A rule or a check stopped it before anything was written | Nothing written; a warning alert says why |
 
 ## Health checks
 
-1. **Baseline.** Before applying, record the checks below.
-2. **Must pass:** the management path (a new session works; the mgmt address, gateway and default route are unchanged) and, on nodes, the post-merge check.
-3. **No regressions:** nothing up in the baseline may go down, except what the plan removes.
-4. **Everything else is reported, not gated.** New sessions the plan adds, and failures that were already there before the apply, appear in the run's result. They don't trigger the rollback. The operator checks new sessions at the end of a procedure.
+Pings come from the device itself (`/ping`), which needs the service account's `test` policy. After the apply, the engine opens one new session to prove the device is still reachable, then reads the checks below on its session, waits past BGP's hold time, and repeats until they match the baseline or the deadline passes. A BGP session is compared by its uptime, not only by whether it's up, because a session that dropped and came back looks healthy; an uptime it can't read only says the session is up.
+
+1. **Baseline.** Before arming, record the checks below.
+2. **Must pass:** a new session to the address sharpwire connects to (a core's loopback).
+3. **No regressions:** nothing healthy in the baseline may be unhealthy after, except rows the plan removes. A gateway switching between master and backup isn't a regression.
+4. **Everything else is reported, not gated.** Checks that were already failing in the baseline appear in the run's result and don't trigger the rollback.
 
 | Target | Checked |
 | --- | --- |
-| Core | API; an underlay session with BFD per node; node /128s via the node's own address on the VLAN, which is its link-local (`fe80::…%vlan101`); one VLAN 300 session per node per family; upstream sessions |
-| Leaf | API; MLAG peer; bond members; bridge VLANs as rendered |
-| Proxmox node | New SSH session; IPv6 default via mgmt only; both underlay sessions; two next hops to every other loopback; BFD peers; every EVPN peer; the `vrf_public` sessions with one default per family; corosync quorate, every link up, no token loss |
-| Cluster (SDN) | Every node's reload task OK; `show evpn vni` lists the expected VNIs on every node |
+| Core | Its rendered ports, bond, bridge and VLAN interfaces running; every rendered VRRP interface master or backup; pings from the core to the other core over both links and to the mgmt gateway; every BGP session still up and not restarted (read only) |
+| Leaf | Not applied until build step 7 |
+
+The pair's VRRP agreement (one master per gateway) isn't read during the apply: it's the next reconcile's [check against live state](03-pipeline-and-validation.md#against-live-state), and a two-masters-or-none alert stops the next apply. Not built yet: comparing BGP sessions by local address, and checking the default route.
 
 ## Rollout
 
-Each target has a lock: a session-level Postgres advisory lock (`pg_advisory_lock`) on the apply worker's own connection, released automatically if the worker dies. Locks are taken in a fixed order. Redundant members roll out one at a time: core A, then core B; nodes one by one, waiting for corosync to settle. A failure halts the rollout and leaves the rest untouched. The cluster target never runs in the same step as a node.
+Each target has a lock: a session-level Postgres advisory lock (`pg_advisory_lock`) on the apply worker's own connection, released automatically if the worker dies. A reconcile doesn't re-plan a target with an apply in progress. **An apply job applies exactly the plan a person asked to apply**: the job carries the plan, and anything else approved for the target meanwhile isn't applied.
+
+Redundant members roll out one at a time: for a change to existing gateways, the core that is backup now first, then the master; for new VLANs, the core with the higher priority first; leaf A, then leaf B once MLAG is back. **sharpwire advises this order and doesn't enforce it** (decided Dec 2, 2026): a core's plan that changes a gateway it's master of now (its VRRP, its address, or its VLAN interface's addresses or MTU), or adds one it has the lower priority for, carries the warning `core_order`.
+
+**An apply to a core is refused while the pair isn't healthy** (decided Dec 2, 2026): the other core has an apply in progress, it can't be read, a gateway has two masters or none, or either core's last run that changed something (`rolled_back`, `rollback_failed`, `interrupted`) isn't settled. Refused and stale runs changed nothing and don't count. **A run is settled** when its core reads in sync with NetBox afterwards (the reconcile settles it and withdraws its alert), or when a person who checked the device marks it settled on the run's page (`POST /api/runs/{id}/settle`, audited). A failure halts the rollout and leaves the rest untouched.
 
 ## v1 procedures
 
-In v1 every target gets its own plan, and the operator applies them in this order. [Change sets](later.md#change-sets) will automate the order later.
+Every target gets its own plan, and the operator applies them in this order. [Change sets](later.md#change-sets) will automate the order later.
 
-**Bring up the public zone** (once):
-1. leafs: VLAN 300 on the node bonds, the core bonds and the peer-link (by hand);
-2. cores: VLAN 300, the `pub4`/`pub6` connections and filters;
-3. cluster SDN: zone `public`;
-4. nodes: `bond0.300` and the `vrf_public` FRR sessions, one node at a time;
-5. re-run the core checks: one VLAN 300 session per node per family.
+**Add a public VLAN:**
+1. NetBox: the VLAN in the public group, its prefixes, each core's VLAN interface and addresses, an FHRP group per family with its virtual address, and its assignments with priorities.
+2. Cores: the one with the higher priority, then the other. With no preemption, the first core to bring the gateway up keeps it. The leafs need nothing, because they carry the whole range.
+3. Check the gateway answers, then create the VNet in Proxmox by hand ([network doc Step 4](network/public-vlan-vrrp.md#step-4-sdn)).
+4. Link the VLAN in sharpstack.
 
-**Add public capacity:** cluster SDN only: the VNet and its subnets.
+**Remove a public VLAN:** the reverse. The hard guard blocks the core plans until NetBox holds no VM addresses in its subnets.
 
-**Add a Proxmox node:**
-1. NetBox: the node, its cabling, its bond with `mlag-id`, its addresses, ASN and router-id. Configure the leaf ports by hand; the leaf drift check confirms them.
-2. Bootstrap by hand: install PVE, set static mgmt on `bond0.10`, run the bootstrap package, and join with `pvecm add … --link0 <mgmt>`.
-3. Mark the node managed. Its first plan must not change the mgmt values the hard guard covers. If NetBox and the node disagree there, fix NetBox. Any other bootstrap differences show up as [plan warnings](02-intent-model.md#plan-warnings).
+**Remove a node:** NetBox first: its leaf bonds go, and the node's addresses. Then leaf A, then leaf B. Taking a node's bond out of the mgmt VLAN row is a plan warning, not a guard. Until leaf apply (build step 7), apply the leaf plans by hand, following their diffs.
 
-   Only a node on the designed layout can be marked managed: a Linux 802.3ad `bond0`, IPv6-only mgmt on `bond0.10`, and the underlay VLANs and `dummy0` ([network doc](network/proxmox-evpn-ipv6-underlay.md)). A node on Open vSwitch, or on any other layout, would get a first plan that rewrites its whole network config, which the hard guard rejects. Existing nodes, on OVS today, aren't migrated: each is removed from the cluster and reinstalled, then added back with the steps above, so it joins greenfield.
-4. Cores: the node's chain and connection, core A then core B.
-5. Cluster SDN: the controller's peer list. This generates the new node's `vrf_public` and `frr.conf` before its own files need them.
-6. The new node's host files.
-7. The other nodes' `/etc/hosts`, one at a time.
-8. Corosync link1 for the node, by hand.
-9. Re-run the core and SDN checks.
-
-Removing a node runs these steps in reverse.
+**Add a node:** NetBox: the node, its cabling and its leaf bonds with `mlag-id`. Then leaf A, leaf B (by hand until build step 7), and the node itself by hand. A node may stay in NetBox as planned, offline or decommissioning: it's still the far end of its bonds.
 
 ## Greenfield bring-up
 
@@ -114,15 +92,17 @@ Each device starts from a minimal hand bootstrap whose mgmt values match NetBox:
 
 | Device | Bootstrap (by hand) | Then |
 | --- | --- | --- |
-| Leafs | Full config, per network doc A.1 and the [rules](02-intent-model.md#routeros) | The drift check shows zero diff |
-| Cores | `/system reset-configuration no-defaults=yes`, the mgmt VLAN interface and address, the service account, REST over HTTPS. Upstream, VRRP and the firewall by hand | sharpwire builds the underlay and the public handoff |
-| Proxmox nodes | PVE, static mgmt, the bootstrap package, cluster create or join | Steps 3–9 of adding a node |
-| Cluster | Corosync link1 | The SDN controller, then the public zone |
+| Leafs | The mgmt path, peer-link and MLAG, per [network doc Step 1](network/public-vlan-vrrp.md#step-1-leafs); the service account, REST over HTTPS | sharpwire adopts it and builds the rest |
+| Cores | `/system reset-configuration no-defaults=yes`, the bridge and the bond under it, the loopback, the core link (direct port and VLAN interface, with their /127s), the mgmt VLAN interface with its VRRP and virtual address (no address of its own), the service account, REST over HTTPS. RAs off, the firewall, and upstream and core-to-core BGP (until build step 6) by hand | sharpwire adopts mgmt and builds the public VLANs |
+| Proxmox nodes and SDN | By hand, per [network doc Steps 3 and 4](network/public-vlan-vrrp.md#step-3-nodes) | Not a sharpwire target in v1 |
+
+On every RouterOS device, by hand, before sharpwire can read it:
+- **The service account** in its own group with `read`, `write`, `api`, `rest-api` and `test` ([target accounts](07-security-and-observability.md#target-accounts)), allowed to log in only from the controller's address.
+- **REST over HTTPS** (`www-ssl`) with a certificate issued by the CA in `ROUTEROS_CA_FILE`, naming the address sharpwire connects to: a core's loopback, a leaf's mgmt address. The certificate is checked, hostname included.
 
 ## Crash recovery
 
-On startup:
-1. Runs left in `applying` are marked interrupted.
-2. Live state is re-fetched, and whether a rollback fired is read from the helper's restore log or the RouterOS marker.
-3. On the cluster: force-release the SDN lock and `POST /cluster/sdn/rollback`. If the apply had already gone through, restore the snapshot with a second apply.
-4. Re-plan. A run is never resumed.
+On every worker tick (so a worker that died is noticed by another one):
+1. Runs left in `applying` whose target lock nobody holds are marked interrupted, with a critical alert. A run that finishes after recovery marked it keeps the interrupted record and adds its own outcome to the log.
+2. Live state is re-fetched, and whether a rollback fired is read from the RouterOS marker.
+3. Re-plan. A run is never resumed.

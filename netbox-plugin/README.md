@@ -2,15 +2,16 @@
 
 sharpwire's part of NetBox ([intent model](../docs/02-intent-model.md#netbox-mapping)):
 
-- **Zone**: an EVPN zone with its kind (`public` in v1), VRF, L3VNI and MTU.
+- **Zone** and **VNet** model the Proxmox SDN for later: sharpwire doesn't read them in v1 ([Proxmox targets](../docs/later-proxmox.md)).
+- **Zone**: an EVPN zone with its kind, VRF, L3VNI and MTU.
 - **VNet**: zone, VNI (also its VXLAN tag and its name, `vnet<VNI>`), subnets (prefixes in the zone's VRF) and
   `status` (`planned` or `active`). sharpwire sets `status` through the REST API. The UI forms don't edit it, and
   changing an active VNet's VNI, zone or subnets puts it back to `planned`.
 - A prefix is a subnet of at most one VNet. While it is one, it can't be deleted or moved out of the zone's VRF.
 - **Provisioning** after every `migrate` (`sharpwire_netbox/provisioning.py`). The custom fields `sharpwire_managed`,
   `asn`, `router_id`, `l2mtu`, `mlag_id`, `max_subnet_length` and `firewall_enabled`. The IPAM roles `mgmt`,
-  `underlay`, `public-handoff`, `vtep` and `public`. The device roles `core`, `leaf` and `pve-node`. The platforms
-  `routeros` and `proxmox`. The tags `overlay`, `public-handoff` and `sharpwire-managed`. It only adds what's
+  `core-link`, `public` and `loopback`. The device roles `core`, `leaf` and `pve-node`. The platforms `routeros` and
+  `proxmox`. The tag `sharpwire-managed`. It only adds what's
   missing, and logs a warning for anything it can't create as declared.
 
 Both models have the usual UI views, REST endpoints (`/api/plugins/sharpwire/zones/`, `/api/plugins/sharpwire/vnets/`)
@@ -48,7 +49,7 @@ uv run netbox makemigrations sharpwire_netbox      # after a model change
 uv run netbox migrate && uv run netbox runserver   # a local NetBox with the plugin, on the test config
 ```
 
-The controller's builder tests use a GraphQL snapshot of the network doc's example. To re-capture it after the
+The controller's builder tests use a GraphQL snapshot of the network doc's example (`docs/network/public-vlan-vrrp.md`). To re-capture it after the
 intent query or the seed changes, seed an empty dev NetBox in its own database and capture from it:
 
 ```sh

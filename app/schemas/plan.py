@@ -5,6 +5,8 @@ Every driver returns a PlanDraft. An empty one means the target matches NetBox; 
 applies it once a person approves it (step 5).
 """
 
+import json
+import unicodedata
 import uuid
 from datetime import datetime
 
@@ -51,9 +53,17 @@ class Op(_Frozen):
 
 
 def _quote(value: str | None) -> str:
+    """A value as the diff shows it. Anything that could fake the diff's layout (spaces, quotes, newlines, control and
+    invisible or bidi characters, which NetBox descriptions and device comments may hold) comes back quoted and
+    escaped, so one value is always one token on one line."""
     if value is None:
         return "(default)"
-    return f'"{value}"' if not value or any(c.isspace() for c in value) else value
+    if value and not any(c.isspace() or c in '"\\' or unicodedata.category(c)[0] in "CZ" for c in value):
+        return value
+    escaped = json.dumps(value, ensure_ascii=False)
+    return "".join(
+        c if unicodedata.category(c) not in ("Cf", "Cc", "Zl", "Zp") else f"\\u{ord(c):04x}" for c in escaped
+    )
 
 
 def _show(value: str | None) -> str:
@@ -123,6 +133,10 @@ class PlanResponse(BaseModel):
     created_at: datetime
     last_seen_at: datetime
     superseded_at: datetime | None
+    decided_by: str | None
+    decided_at: datetime | None
+    apply_requested_by: str | None
+    apply_requested_at: datetime | None
 
 
 class PlanPage(BaseModel):

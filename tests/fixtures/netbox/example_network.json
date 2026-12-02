@@ -1,94 +1,28 @@
 {
-  "asn_list": [
-    {
-      "asn": 65000,
-      "id": "1",
-      "tags": [
-        {
-          "slug": "overlay"
-        },
-        {
-          "slug": "sharpwire-managed"
-        }
-      ]
-    },
-    {
-      "asn": 4200000001,
-      "id": "3",
-      "tags": [
-        {
-          "slug": "sharpwire-managed"
-        }
-      ]
-    },
-    {
-      "asn": 4200000002,
-      "id": "4",
-      "tags": [
-        {
-          "slug": "sharpwire-managed"
-        }
-      ]
-    },
-    {
-      "asn": 4200000011,
-      "id": "5",
-      "tags": [
-        {
-          "slug": "sharpwire-managed"
-        }
-      ]
-    },
-    {
-      "asn": 4200000012,
-      "id": "6",
-      "tags": [
-        {
-          "slug": "sharpwire-managed"
-        }
-      ]
-    },
-    {
-      "asn": 4200000013,
-      "id": "7",
-      "tags": [
-        {
-          "slug": "sharpwire-managed"
-        }
-      ]
-    },
-    {
-      "asn": 4200000100,
-      "id": "2",
-      "tags": [
-        {
-          "slug": "public-handoff"
-        },
-        {
-          "slug": "sharpwire-managed"
-        }
-      ]
-    }
-  ],
   "device_list": [
     {
       "custom_fields": {
-        "asn": 3,
-        "router_id": "10.255.255.1",
+        "asn": null,
+        "router_id": null,
         "sharpwire_managed": true
       },
       "interfaces": [
         {
+          "bridge": {
+            "name": "bridge1"
+          },
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "lab-leaf1-leaf2",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
           "mtu": 9216,
-          "name": "bond-leafs",
+          "name": "bonding1",
           "parent": null,
           "tagged_vlans": [
             {
@@ -97,31 +31,75 @@
             },
             {
               "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "4",
-              "vid": 300
+              "vid": 4000
             }
           ],
           "type": "lag",
           "untagged_vlan": null
         },
         {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "bridge",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": null,
+          "mtu": null,
+          "name": "bridge1",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "bridge",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "core-a-loopback",
+          "enabled": true,
+          "ip_addresses": [
+            {
+              "address": "2001:db8:ff::1/128",
+              "role": "loopback",
+              "status": "active"
+            }
+          ],
+          "lag": null,
+          "mode": null,
+          "mtu": null,
+          "name": "lo",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "virtual",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "leaf-a"
-              }
+              },
+              "name": "sfp-sfpplus13"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-leafs"
+            "name": "bonding1"
           },
           "mode": null,
           "mtu": 9216,
@@ -132,20 +110,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "leaf-b"
-              }
+              },
+              "name": "sfp-sfpplus13"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-leafs"
+            "name": "bonding1"
           },
           "mode": null,
           "mtu": 9216,
@@ -156,23 +138,53 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
+          "connected_endpoints": [
+            {
+              "device": {
+                "name": "core-b"
+              },
+              "name": "sfp-sfpplus4"
+            }
+          ],
+          "custom_fields": {
+            "l2mtu": 9500,
+            "mlag_id": null
+          },
+          "description": "lab-infra-link-core-a-core-b-direct",
+          "enabled": true,
+          "ip_addresses": [
+            {
+              "address": "2001:db8:10:1::/127",
+              "role": "",
+              "status": "active"
+            }
+          ],
+          "lag": null,
+          "mode": null,
+          "mtu": 9216,
+          "name": "sfp-sfpplus4",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "10gbase-x-sfpp",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
-          "ip_addresses": [
-            {
-              "address": "2001:db8:100::2/64",
-              "status": "active"
-            }
-          ],
+          "description": "lab-infra-mgmt",
+          "enabled": true,
+          "ip_addresses": [],
           "lag": null,
           "mode": "access",
           "mtu": 1500,
           "name": "vlan10",
           "parent": {
-            "name": "bond-leafs"
+            "name": "bridge1"
           },
           "tagged_vlans": [],
           "type": "virtual",
@@ -182,59 +194,63 @@
           }
         },
         {
+          "bridge": null,
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "lab-public-200",
+          "enabled": true,
           "ip_addresses": [
             {
-              "address": "2001:db8:101::1/64",
+              "address": "169.254.100.1/32",
+              "role": "",
+              "status": "active"
+            }
+          ],
+          "lag": null,
+          "mode": "access",
+          "mtu": 1500,
+          "name": "vlan200",
+          "parent": {
+            "name": "bridge1"
+          },
+          "tagged_vlans": [],
+          "type": "virtual",
+          "untagged_vlan": {
+            "id": "3",
+            "vid": 200
+          }
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "lab-infra-link-core-a-core-b",
+          "enabled": true,
+          "ip_addresses": [
+            {
+              "address": "2001:db8:10::/127",
+              "role": "",
               "status": "active"
             }
           ],
           "lag": null,
           "mode": "access",
           "mtu": 9216,
-          "name": "vlan101",
+          "name": "vlan4000",
           "parent": {
-            "name": "bond-leafs"
+            "name": "bridge1"
           },
           "tagged_vlans": [],
           "type": "virtual",
           "untagged_vlan": {
             "id": "2",
-            "vid": 101
-          }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "10.250.0.1/24",
-              "status": "active"
-            },
-            {
-              "address": "2001:db8:250::1/64",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": "access",
-          "mtu": 9216,
-          "name": "vlan300",
-          "parent": {
-            "name": "bond-leafs"
-          },
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": {
-            "id": "4",
-            "vid": 300
+            "vid": 4000
           }
         }
       ],
@@ -242,28 +258,37 @@
       "platform": {
         "slug": "routeros"
       },
+      "primary_ip6": {
+        "address": "2001:db8:ff::1/128"
+      },
       "role": {
         "slug": "core"
-      }
+      },
+      "status": "active"
     },
     {
       "custom_fields": {
-        "asn": 4,
-        "router_id": "10.255.255.2",
+        "asn": null,
+        "router_id": null,
         "sharpwire_managed": true
       },
       "interfaces": [
         {
+          "bridge": {
+            "name": "bridge1"
+          },
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "lab-leaf1-leaf2",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
           "mtu": 9216,
-          "name": "bond-leafs",
+          "name": "bonding1",
           "parent": null,
           "tagged_vlans": [
             {
@@ -271,32 +296,76 @@
               "vid": 10
             },
             {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
+              "id": "2",
+              "vid": 4000
             }
           ],
           "type": "lag",
           "untagged_vlan": null
         },
         {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "bridge",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": null,
+          "mtu": null,
+          "name": "bridge1",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "bridge",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "core-b-loopback",
+          "enabled": true,
+          "ip_addresses": [
+            {
+              "address": "2001:db8:ff::2/128",
+              "role": "loopback",
+              "status": "active"
+            }
+          ],
+          "lag": null,
+          "mode": null,
+          "mtu": null,
+          "name": "lo",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "virtual",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "leaf-a"
-              }
+              },
+              "name": "sfp-sfpplus14"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-leafs"
+            "name": "bonding1"
           },
           "mode": null,
           "mtu": 9216,
@@ -307,20 +376,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "leaf-b"
-              }
+              },
+              "name": "sfp-sfpplus14"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-leafs"
+            "name": "bonding1"
           },
           "mode": null,
           "mtu": 9216,
@@ -331,23 +404,53 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
+          "connected_endpoints": [
+            {
+              "device": {
+                "name": "core-a"
+              },
+              "name": "sfp-sfpplus4"
+            }
+          ],
+          "custom_fields": {
+            "l2mtu": 9500,
+            "mlag_id": null
+          },
+          "description": "lab-infra-link-core-a-core-b-direct",
+          "enabled": true,
+          "ip_addresses": [
+            {
+              "address": "2001:db8:10:1::1/127",
+              "role": "",
+              "status": "active"
+            }
+          ],
+          "lag": null,
+          "mode": null,
+          "mtu": 9216,
+          "name": "sfp-sfpplus4",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "10gbase-x-sfpp",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
-          "ip_addresses": [
-            {
-              "address": "2001:db8:100::3/64",
-              "status": "active"
-            }
-          ],
+          "description": "lab-infra-mgmt",
+          "enabled": true,
+          "ip_addresses": [],
           "lag": null,
           "mode": "access",
           "mtu": 1500,
           "name": "vlan10",
           "parent": {
-            "name": "bond-leafs"
+            "name": "bridge1"
           },
           "tagged_vlans": [],
           "type": "virtual",
@@ -357,59 +460,63 @@
           }
         },
         {
+          "bridge": null,
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "lab-public-200",
+          "enabled": true,
           "ip_addresses": [
             {
-              "address": "2001:db8:102::1/64",
+              "address": "169.254.100.2/32",
+              "role": "",
               "status": "active"
             }
           ],
           "lag": null,
           "mode": "access",
-          "mtu": 9216,
-          "name": "vlan102",
+          "mtu": 1500,
+          "name": "vlan200",
           "parent": {
-            "name": "bond-leafs"
+            "name": "bridge1"
           },
           "tagged_vlans": [],
           "type": "virtual",
           "untagged_vlan": {
             "id": "3",
-            "vid": 102
+            "vid": 200
           }
         },
         {
+          "bridge": null,
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "lab-infra-link-core-a-core-b",
+          "enabled": true,
           "ip_addresses": [
             {
-              "address": "10.250.0.2/24",
-              "status": "active"
-            },
-            {
-              "address": "2001:db8:250::2/64",
+              "address": "2001:db8:10::1/127",
+              "role": "",
               "status": "active"
             }
           ],
           "lag": null,
           "mode": "access",
           "mtu": 9216,
-          "name": "vlan300",
+          "name": "vlan4000",
           "parent": {
-            "name": "bond-leafs"
+            "name": "bridge1"
           },
           "tagged_vlans": [],
           "type": "virtual",
           "untagged_vlan": {
-            "id": "4",
-            "vid": 300
+            "id": "2",
+            "vid": 4000
           }
         }
       ],
@@ -417,9 +524,13 @@
       "platform": {
         "slug": "routeros"
       },
+      "primary_ip6": {
+        "address": "2001:db8:ff::2/128"
+      },
       "role": {
         "slug": "core"
-      }
+      },
+      "status": "active"
     },
     {
       "custom_fields": {
@@ -429,252 +540,199 @@
       },
       "interfaces": [
         {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": 21
-          },
-          "ip_addresses": [],
-          "lag": null,
-          "mode": "tagged",
-          "mtu": 9216,
-          "name": "bond-coreA",
-          "parent": null,
-          "tagged_vlans": [
-            {
-              "id": "1",
-              "vid": 10
-            },
-            {
-              "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "4",
-              "vid": 300
-            }
-          ],
-          "type": "lag",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": 22
-          },
-          "ip_addresses": [],
-          "lag": null,
-          "mode": "tagged",
-          "mtu": 9216,
-          "name": "bond-coreB",
-          "parent": null,
-          "tagged_vlans": [
-            {
-              "id": "1",
-              "vid": 10
-            },
-            {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
-            }
-          ],
-          "type": "lag",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": 11
-          },
-          "ip_addresses": [],
-          "lag": null,
-          "mode": "tagged",
-          "mtu": 9216,
-          "name": "bond-pve1",
-          "parent": null,
-          "tagged_vlans": [
-            {
-              "id": "1",
-              "vid": 10
-            },
-            {
-              "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
-            }
-          ],
-          "type": "lag",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": 12
-          },
-          "ip_addresses": [],
-          "lag": null,
-          "mode": "tagged",
-          "mtu": 9216,
-          "name": "bond-pve2",
-          "parent": null,
-          "tagged_vlans": [
-            {
-              "id": "1",
-              "vid": 10
-            },
-            {
-              "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
-            }
-          ],
-          "type": "lag",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": 13
-          },
-          "ip_addresses": [],
-          "lag": null,
-          "mode": "tagged",
-          "mtu": 9216,
-          "name": "bond-pve3",
-          "parent": null,
-          "tagged_vlans": [
-            {
-              "id": "1",
-              "vid": 10
-            },
-            {
-              "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
-            }
-          ],
-          "type": "lag",
-          "untagged_vlan": null
-        },
-        {
+          "bridge": null,
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "leaf-b-bonding1",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": "tagged",
+          "mtu": 9216,
+          "name": "bonding1",
+          "parent": null,
+          "tagged_vlans": [
+            {
+              "id": "1",
+              "vid": 10
+            },
+            {
+              "id": "2",
+              "vid": 4000
+            }
+          ],
+          "type": "lag",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": 11
+          },
+          "description": "core-a-bonding1",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": "tagged",
+          "mtu": 9216,
+          "name": "bonding11",
+          "parent": null,
+          "tagged_vlans": [
+            {
+              "id": "1",
+              "vid": 10
+            },
+            {
+              "id": "2",
+              "vid": 4000
+            }
+          ],
+          "type": "lag",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": 12
+          },
+          "description": "",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": "tagged",
+          "mtu": 9216,
+          "name": "bonding12",
+          "parent": null,
+          "tagged_vlans": [
+            {
+              "id": "1",
+              "vid": 10
+            },
+            {
+              "id": "2",
+              "vid": 4000
+            }
+          ],
+          "type": "lag",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": 101
+          },
+          "description": "pve1-bond0",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": "tagged",
+          "mtu": 9216,
+          "name": "bonding101",
+          "parent": null,
+          "tagged_vlans": [
+            {
+              "id": "1",
+              "vid": 10
+            }
+          ],
+          "type": "lag",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": 102
+          },
+          "description": "pve2-bond0",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": "tagged",
+          "mtu": 9216,
+          "name": "bonding102",
+          "parent": null,
+          "tagged_vlans": [
+            {
+              "id": "1",
+              "vid": 10
+            }
+          ],
+          "type": "lag",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": 103
+          },
+          "description": "pve3-bond0",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": "tagged",
+          "mtu": 9216,
+          "name": "bonding103",
+          "parent": null,
+          "tagged_vlans": [
+            {
+              "id": "1",
+              "vid": 10
+            }
+          ],
+          "type": "lag",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "bridge",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": null,
           "mtu": null,
-          "name": "bridge",
+          "name": "bridge1",
           "parent": null,
           "tagged_vlans": [],
           "type": "bridge",
           "untagged_vlan": null
         },
         {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "2001:db8:100::f1/64",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": "access",
-          "mtu": null,
-          "name": "mgmt",
-          "parent": {
-            "name": "bridge"
-          },
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": {
-            "id": "1",
-            "vid": 10
-          }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [],
-          "lag": null,
-          "mode": "tagged",
-          "mtu": 9216,
-          "name": "peer-link",
-          "parent": null,
-          "tagged_vlans": [
-            {
-              "id": "1",
-              "vid": 10
-            },
-            {
-              "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
-            }
-          ],
-          "type": "lag",
-          "untagged_vlan": null
-        },
-        {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "pve1"
-              }
+              },
+              "name": "nic0"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-pve1"
+            "name": "bonding101"
           },
           "mode": null,
           "mtu": 9216,
@@ -685,20 +743,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "pve2"
-              }
+              },
+              "name": "nic0"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-pve2"
+            "name": "bonding102"
           },
           "mode": null,
           "mtu": 9216,
@@ -709,20 +771,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "pve3"
-              }
+              },
+              "name": "nic0"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-pve3"
+            "name": "bonding103"
           },
           "mode": null,
           "mtu": 9216,
@@ -733,20 +799,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "core-a"
-              }
+              },
+              "name": "sfp-sfpplus1"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-coreA"
+            "name": "bonding11"
           },
           "mode": null,
           "mtu": 9216,
@@ -757,20 +827,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "core-b"
-              }
+              },
+              "name": "sfp-sfpplus1"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-coreB"
+            "name": "bonding12"
           },
           "mode": null,
           "mtu": 9216,
@@ -781,20 +855,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "leaf-b"
-              }
+              },
+              "name": "sfp-sfpplus15"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "peer-link"
+            "name": "bonding1"
           },
           "mode": null,
           "mtu": 9216,
@@ -805,20 +883,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "leaf-b"
-              }
+              },
+              "name": "sfp-sfpplus16"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "peer-link"
+            "name": "bonding1"
           },
           "mode": null,
           "mtu": 9216,
@@ -827,15 +909,49 @@
           "tagged_vlans": [],
           "type": "10gbase-x-sfpp",
           "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "lab-infra-mgmt",
+          "enabled": true,
+          "ip_addresses": [
+            {
+              "address": "2001:db8:100::21/64",
+              "role": "",
+              "status": "active"
+            }
+          ],
+          "lag": null,
+          "mode": "access",
+          "mtu": null,
+          "name": "vlan10",
+          "parent": {
+            "name": "bridge1"
+          },
+          "tagged_vlans": [],
+          "type": "virtual",
+          "untagged_vlan": {
+            "id": "1",
+            "vid": 10
+          }
         }
       ],
       "name": "leaf-a",
       "platform": {
         "slug": "routeros"
       },
+      "primary_ip6": {
+        "address": "2001:db8:100::21/64"
+      },
       "role": {
         "slug": "leaf"
-      }
+      },
+      "status": "active"
     },
     {
       "custom_fields": {
@@ -845,252 +961,199 @@
       },
       "interfaces": [
         {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": 21
-          },
-          "ip_addresses": [],
-          "lag": null,
-          "mode": "tagged",
-          "mtu": 9216,
-          "name": "bond-coreA",
-          "parent": null,
-          "tagged_vlans": [
-            {
-              "id": "1",
-              "vid": 10
-            },
-            {
-              "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "4",
-              "vid": 300
-            }
-          ],
-          "type": "lag",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": 22
-          },
-          "ip_addresses": [],
-          "lag": null,
-          "mode": "tagged",
-          "mtu": 9216,
-          "name": "bond-coreB",
-          "parent": null,
-          "tagged_vlans": [
-            {
-              "id": "1",
-              "vid": 10
-            },
-            {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
-            }
-          ],
-          "type": "lag",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": 11
-          },
-          "ip_addresses": [],
-          "lag": null,
-          "mode": "tagged",
-          "mtu": 9216,
-          "name": "bond-pve1",
-          "parent": null,
-          "tagged_vlans": [
-            {
-              "id": "1",
-              "vid": 10
-            },
-            {
-              "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
-            }
-          ],
-          "type": "lag",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": 12
-          },
-          "ip_addresses": [],
-          "lag": null,
-          "mode": "tagged",
-          "mtu": 9216,
-          "name": "bond-pve2",
-          "parent": null,
-          "tagged_vlans": [
-            {
-              "id": "1",
-              "vid": 10
-            },
-            {
-              "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
-            }
-          ],
-          "type": "lag",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": 13
-          },
-          "ip_addresses": [],
-          "lag": null,
-          "mode": "tagged",
-          "mtu": 9216,
-          "name": "bond-pve3",
-          "parent": null,
-          "tagged_vlans": [
-            {
-              "id": "1",
-              "vid": 10
-            },
-            {
-              "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
-            }
-          ],
-          "type": "lag",
-          "untagged_vlan": null
-        },
-        {
+          "bridge": null,
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "leaf-a-bonding1",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": "tagged",
+          "mtu": 9216,
+          "name": "bonding1",
+          "parent": null,
+          "tagged_vlans": [
+            {
+              "id": "1",
+              "vid": 10
+            },
+            {
+              "id": "2",
+              "vid": 4000
+            }
+          ],
+          "type": "lag",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": 11
+          },
+          "description": "core-a-bonding1",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": "tagged",
+          "mtu": 9216,
+          "name": "bonding11",
+          "parent": null,
+          "tagged_vlans": [
+            {
+              "id": "1",
+              "vid": 10
+            },
+            {
+              "id": "2",
+              "vid": 4000
+            }
+          ],
+          "type": "lag",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": 12
+          },
+          "description": "",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": "tagged",
+          "mtu": 9216,
+          "name": "bonding12",
+          "parent": null,
+          "tagged_vlans": [
+            {
+              "id": "1",
+              "vid": 10
+            },
+            {
+              "id": "2",
+              "vid": 4000
+            }
+          ],
+          "type": "lag",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": 101
+          },
+          "description": "pve1-bond0",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": "tagged",
+          "mtu": 9216,
+          "name": "bonding101",
+          "parent": null,
+          "tagged_vlans": [
+            {
+              "id": "1",
+              "vid": 10
+            }
+          ],
+          "type": "lag",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": 102
+          },
+          "description": "pve2-bond0",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": "tagged",
+          "mtu": 9216,
+          "name": "bonding102",
+          "parent": null,
+          "tagged_vlans": [
+            {
+              "id": "1",
+              "vid": 10
+            }
+          ],
+          "type": "lag",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": 103
+          },
+          "description": "pve3-bond0",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": "tagged",
+          "mtu": 9216,
+          "name": "bonding103",
+          "parent": null,
+          "tagged_vlans": [
+            {
+              "id": "1",
+              "vid": 10
+            }
+          ],
+          "type": "lag",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "bridge",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": null,
           "mtu": null,
-          "name": "bridge",
+          "name": "bridge1",
           "parent": null,
           "tagged_vlans": [],
           "type": "bridge",
           "untagged_vlan": null
         },
         {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "2001:db8:100::f2/64",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": "access",
-          "mtu": null,
-          "name": "mgmt",
-          "parent": {
-            "name": "bridge"
-          },
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": {
-            "id": "1",
-            "vid": 10
-          }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [],
-          "lag": null,
-          "mode": "tagged",
-          "mtu": 9216,
-          "name": "peer-link",
-          "parent": null,
-          "tagged_vlans": [
-            {
-              "id": "1",
-              "vid": 10
-            },
-            {
-              "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
-            }
-          ],
-          "type": "lag",
-          "untagged_vlan": null
-        },
-        {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "pve1"
-              }
+              },
+              "name": "nic1"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-pve1"
+            "name": "bonding101"
           },
           "mode": null,
           "mtu": 9216,
@@ -1101,20 +1164,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "pve2"
-              }
+              },
+              "name": "nic1"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-pve2"
+            "name": "bonding102"
           },
           "mode": null,
           "mtu": 9216,
@@ -1125,20 +1192,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "pve3"
-              }
+              },
+              "name": "nic1"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-pve3"
+            "name": "bonding103"
           },
           "mode": null,
           "mtu": 9216,
@@ -1149,20 +1220,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "core-a"
-              }
+              },
+              "name": "sfp-sfpplus2"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-coreA"
+            "name": "bonding11"
           },
           "mode": null,
           "mtu": 9216,
@@ -1173,20 +1248,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "core-b"
-              }
+              },
+              "name": "sfp-sfpplus2"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "bond-coreB"
+            "name": "bonding12"
           },
           "mode": null,
           "mtu": 9216,
@@ -1197,20 +1276,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "leaf-a"
-              }
+              },
+              "name": "sfp-sfpplus15"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "peer-link"
+            "name": "bonding1"
           },
           "mode": null,
           "mtu": 9216,
@@ -1221,20 +1304,24 @@
           "untagged_vlan": null
         },
         {
+          "bridge": null,
           "connected_endpoints": [
             {
               "device": {
                 "name": "leaf-a"
-              }
+              },
+              "name": "sfp-sfpplus16"
             }
           ],
           "custom_fields": {
             "l2mtu": 9500,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": {
-            "name": "peer-link"
+            "name": "bonding1"
           },
           "mode": null,
           "mtu": 9216,
@@ -1243,29 +1330,66 @@
           "tagged_vlans": [],
           "type": "10gbase-x-sfpp",
           "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "lab-infra-mgmt",
+          "enabled": true,
+          "ip_addresses": [
+            {
+              "address": "2001:db8:100::22/64",
+              "role": "",
+              "status": "active"
+            }
+          ],
+          "lag": null,
+          "mode": "access",
+          "mtu": null,
+          "name": "vlan10",
+          "parent": {
+            "name": "bridge1"
+          },
+          "tagged_vlans": [],
+          "type": "virtual",
+          "untagged_vlan": {
+            "id": "1",
+            "vid": 10
+          }
         }
       ],
       "name": "leaf-b",
       "platform": {
         "slug": "routeros"
       },
+      "primary_ip6": {
+        "address": "2001:db8:100::22/64"
+      },
       "role": {
         "slug": "leaf"
-      }
+      },
+      "status": "active"
     },
     {
       "custom_fields": {
-        "asn": 5,
-        "router_id": "10.255.0.11",
+        "asn": null,
+        "router_id": null,
         "sharpwire_managed": true
       },
       "interfaces": [
         {
+          "bridge": null,
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1276,222 +1400,141 @@
             {
               "id": "1",
               "vid": 10
-            },
-            {
-              "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
             }
           ],
           "type": "lag",
           "untagged_vlan": null
         },
         {
+          "bridge": null,
+          "connected_endpoints": [
+            {
+              "device": {
+                "name": "leaf-a"
+              },
+              "name": "sfp-sfpplus1"
+            }
+          ],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": {
+            "name": "bond0"
+          },
+          "mode": null,
+          "mtu": 9216,
+          "name": "nic0",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "10gbase-x-sfpp",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [
+            {
+              "device": {
+                "name": "leaf-b"
+              },
+              "name": "sfp-sfpplus1"
+            }
+          ],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": {
+            "name": "bond0"
+          },
+          "mode": null,
+          "mtu": 9216,
+          "name": "nic1",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "10gbase-x-sfpp",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": null,
+          "mtu": null,
+          "name": "vmbr0",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "bridge",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [
             {
-              "address": "2001:db8:100::11/64",
+              "address": "2001:db8:100::101/64",
+              "role": "",
               "status": "active"
             }
           ],
           "lag": null,
           "mode": "access",
-          "mtu": 1500,
-          "name": "bond0.10",
-          "parent": {
-            "name": "bond0"
-          },
+          "mtu": null,
+          "name": "vmbr0.10",
+          "parent": null,
           "tagged_vlans": [],
           "type": "virtual",
           "untagged_vlan": {
             "id": "1",
             "vid": 10
           }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "2001:db8:101::11/64",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": "access",
-          "mtu": 9216,
-          "name": "bond0.101",
-          "parent": {
-            "name": "bond0"
-          },
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": {
-            "id": "2",
-            "vid": 101
-          }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "2001:db8:102::11/64",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": "access",
-          "mtu": 9216,
-          "name": "bond0.102",
-          "parent": {
-            "name": "bond0"
-          },
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": {
-            "id": "3",
-            "vid": 102
-          }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "10.250.0.11/24",
-              "status": "active"
-            },
-            {
-              "address": "2001:db8:250::11/64",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": "access",
-          "mtu": 9216,
-          "name": "bond0.300",
-          "parent": {
-            "name": "bond0"
-          },
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": {
-            "id": "4",
-            "vid": 300
-          }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "2001:db8:ffff::11/128",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": null,
-          "mtu": null,
-          "name": "dummy0",
-          "parent": null,
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [
-            {
-              "device": {
-                "name": "leaf-a"
-              }
-            }
-          ],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [],
-          "lag": {
-            "name": "bond0"
-          },
-          "mode": null,
-          "mtu": 9216,
-          "name": "eno1",
-          "parent": null,
-          "tagged_vlans": [],
-          "type": "10gbase-x-sfpp",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [
-            {
-              "device": {
-                "name": "leaf-b"
-              }
-            }
-          ],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [],
-          "lag": {
-            "name": "bond0"
-          },
-          "mode": null,
-          "mtu": 9216,
-          "name": "eno2",
-          "parent": null,
-          "tagged_vlans": [],
-          "type": "10gbase-x-sfpp",
-          "untagged_vlan": null
         }
       ],
       "name": "pve1",
       "platform": {
         "slug": "proxmox"
       },
+      "primary_ip6": null,
       "role": {
         "slug": "pve-node"
-      }
+      },
+      "status": "active"
     },
     {
       "custom_fields": {
-        "asn": 6,
-        "router_id": "10.255.0.12",
+        "asn": null,
+        "router_id": null,
         "sharpwire_managed": true
       },
       "interfaces": [
         {
+          "bridge": null,
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1502,222 +1545,141 @@
             {
               "id": "1",
               "vid": 10
-            },
-            {
-              "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
             }
           ],
           "type": "lag",
           "untagged_vlan": null
         },
         {
+          "bridge": null,
+          "connected_endpoints": [
+            {
+              "device": {
+                "name": "leaf-a"
+              },
+              "name": "sfp-sfpplus2"
+            }
+          ],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": {
+            "name": "bond0"
+          },
+          "mode": null,
+          "mtu": 9216,
+          "name": "nic0",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "10gbase-x-sfpp",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [
+            {
+              "device": {
+                "name": "leaf-b"
+              },
+              "name": "sfp-sfpplus2"
+            }
+          ],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": {
+            "name": "bond0"
+          },
+          "mode": null,
+          "mtu": 9216,
+          "name": "nic1",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "10gbase-x-sfpp",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": null,
+          "mtu": null,
+          "name": "vmbr0",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "bridge",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [
             {
-              "address": "2001:db8:100::12/64",
+              "address": "2001:db8:100::102/64",
+              "role": "",
               "status": "active"
             }
           ],
           "lag": null,
           "mode": "access",
-          "mtu": 1500,
-          "name": "bond0.10",
-          "parent": {
-            "name": "bond0"
-          },
+          "mtu": null,
+          "name": "vmbr0.10",
+          "parent": null,
           "tagged_vlans": [],
           "type": "virtual",
           "untagged_vlan": {
             "id": "1",
             "vid": 10
           }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "2001:db8:101::12/64",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": "access",
-          "mtu": 9216,
-          "name": "bond0.101",
-          "parent": {
-            "name": "bond0"
-          },
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": {
-            "id": "2",
-            "vid": 101
-          }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "2001:db8:102::12/64",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": "access",
-          "mtu": 9216,
-          "name": "bond0.102",
-          "parent": {
-            "name": "bond0"
-          },
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": {
-            "id": "3",
-            "vid": 102
-          }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "10.250.0.12/24",
-              "status": "active"
-            },
-            {
-              "address": "2001:db8:250::12/64",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": "access",
-          "mtu": 9216,
-          "name": "bond0.300",
-          "parent": {
-            "name": "bond0"
-          },
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": {
-            "id": "4",
-            "vid": 300
-          }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "2001:db8:ffff::12/128",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": null,
-          "mtu": null,
-          "name": "dummy0",
-          "parent": null,
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [
-            {
-              "device": {
-                "name": "leaf-a"
-              }
-            }
-          ],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [],
-          "lag": {
-            "name": "bond0"
-          },
-          "mode": null,
-          "mtu": 9216,
-          "name": "eno1",
-          "parent": null,
-          "tagged_vlans": [],
-          "type": "10gbase-x-sfpp",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [
-            {
-              "device": {
-                "name": "leaf-b"
-              }
-            }
-          ],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [],
-          "lag": {
-            "name": "bond0"
-          },
-          "mode": null,
-          "mtu": 9216,
-          "name": "eno2",
-          "parent": null,
-          "tagged_vlans": [],
-          "type": "10gbase-x-sfpp",
-          "untagged_vlan": null
         }
       ],
       "name": "pve2",
       "platform": {
         "slug": "proxmox"
       },
+      "primary_ip6": null,
       "role": {
         "slug": "pve-node"
-      }
+      },
+      "status": "active"
     },
     {
       "custom_fields": {
-        "asn": 7,
-        "router_id": "10.255.0.13",
+        "asn": null,
+        "router_id": null,
         "sharpwire_managed": true
       },
       "interfaces": [
         {
+          "bridge": null,
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1728,300 +1690,363 @@
             {
               "id": "1",
               "vid": 10
-            },
-            {
-              "id": "2",
-              "vid": 101
-            },
-            {
-              "id": "3",
-              "vid": 102
-            },
-            {
-              "id": "4",
-              "vid": 300
             }
           ],
           "type": "lag",
           "untagged_vlan": null
         },
         {
+          "bridge": null,
+          "connected_endpoints": [
+            {
+              "device": {
+                "name": "leaf-a"
+              },
+              "name": "sfp-sfpplus3"
+            }
+          ],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": {
+            "name": "bond0"
+          },
+          "mode": null,
+          "mtu": 9216,
+          "name": "nic0",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "10gbase-x-sfpp",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [
+            {
+              "device": {
+                "name": "leaf-b"
+              },
+              "name": "sfp-sfpplus3"
+            }
+          ],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": {
+            "name": "bond0"
+          },
+          "mode": null,
+          "mtu": 9216,
+          "name": "nic1",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "10gbase-x-sfpp",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
           "connected_endpoints": [],
           "custom_fields": {
             "l2mtu": null,
             "mlag_id": null
           },
+          "description": "",
+          "enabled": true,
+          "ip_addresses": [],
+          "lag": null,
+          "mode": null,
+          "mtu": null,
+          "name": "vmbr0",
+          "parent": null,
+          "tagged_vlans": [],
+          "type": "bridge",
+          "untagged_vlan": null
+        },
+        {
+          "bridge": null,
+          "connected_endpoints": [],
+          "custom_fields": {
+            "l2mtu": null,
+            "mlag_id": null
+          },
+          "description": "",
+          "enabled": true,
           "ip_addresses": [
             {
-              "address": "2001:db8:100::13/64",
+              "address": "2001:db8:100::103/64",
+              "role": "",
               "status": "active"
             }
           ],
           "lag": null,
           "mode": "access",
-          "mtu": 1500,
-          "name": "bond0.10",
-          "parent": {
-            "name": "bond0"
-          },
+          "mtu": null,
+          "name": "vmbr0.10",
+          "parent": null,
           "tagged_vlans": [],
           "type": "virtual",
           "untagged_vlan": {
             "id": "1",
             "vid": 10
           }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "2001:db8:101::13/64",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": "access",
-          "mtu": 9216,
-          "name": "bond0.101",
-          "parent": {
-            "name": "bond0"
-          },
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": {
-            "id": "2",
-            "vid": 101
-          }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "2001:db8:102::13/64",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": "access",
-          "mtu": 9216,
-          "name": "bond0.102",
-          "parent": {
-            "name": "bond0"
-          },
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": {
-            "id": "3",
-            "vid": 102
-          }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "10.250.0.13/24",
-              "status": "active"
-            },
-            {
-              "address": "2001:db8:250::13/64",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": "access",
-          "mtu": 9216,
-          "name": "bond0.300",
-          "parent": {
-            "name": "bond0"
-          },
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": {
-            "id": "4",
-            "vid": 300
-          }
-        },
-        {
-          "connected_endpoints": [],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [
-            {
-              "address": "2001:db8:ffff::13/128",
-              "status": "active"
-            }
-          ],
-          "lag": null,
-          "mode": null,
-          "mtu": null,
-          "name": "dummy0",
-          "parent": null,
-          "tagged_vlans": [],
-          "type": "virtual",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [
-            {
-              "device": {
-                "name": "leaf-a"
-              }
-            }
-          ],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [],
-          "lag": {
-            "name": "bond0"
-          },
-          "mode": null,
-          "mtu": 9216,
-          "name": "eno1",
-          "parent": null,
-          "tagged_vlans": [],
-          "type": "10gbase-x-sfpp",
-          "untagged_vlan": null
-        },
-        {
-          "connected_endpoints": [
-            {
-              "device": {
-                "name": "leaf-b"
-              }
-            }
-          ],
-          "custom_fields": {
-            "l2mtu": null,
-            "mlag_id": null
-          },
-          "ip_addresses": [],
-          "lag": {
-            "name": "bond0"
-          },
-          "mode": null,
-          "mtu": 9216,
-          "name": "eno2",
-          "parent": null,
-          "tagged_vlans": [],
-          "type": "10gbase-x-sfpp",
-          "untagged_vlan": null
         }
       ],
       "name": "pve3",
       "platform": {
         "slug": "proxmox"
       },
+      "primary_ip6": null,
       "role": {
         "slug": "pve-node"
-      }
+      },
+      "status": "active"
+    }
+  ],
+  "fhrp_assignments": [
+    {
+      "group": {
+        "id": "1"
+      },
+      "interface": {
+        "device": {
+          "name": "core-a"
+        },
+        "name": "vlan10",
+        "untagged_vlan": {
+          "id": "1",
+          "vid": 10
+        }
+      },
+      "priority": 200
+    },
+    {
+      "group": {
+        "id": "2"
+      },
+      "interface": {
+        "device": {
+          "name": "core-a"
+        },
+        "name": "vlan200",
+        "untagged_vlan": {
+          "id": "3",
+          "vid": 200
+        }
+      },
+      "priority": 200
+    },
+    {
+      "group": {
+        "id": "3"
+      },
+      "interface": {
+        "device": {
+          "name": "core-a"
+        },
+        "name": "vlan200",
+        "untagged_vlan": {
+          "id": "3",
+          "vid": 200
+        }
+      },
+      "priority": 200
+    },
+    {
+      "group": {
+        "id": "1"
+      },
+      "interface": {
+        "device": {
+          "name": "core-b"
+        },
+        "name": "vlan10",
+        "untagged_vlan": {
+          "id": "1",
+          "vid": 10
+        }
+      },
+      "priority": 100
+    },
+    {
+      "group": {
+        "id": "2"
+      },
+      "interface": {
+        "device": {
+          "name": "core-b"
+        },
+        "name": "vlan200",
+        "untagged_vlan": {
+          "id": "3",
+          "vid": 200
+        }
+      },
+      "priority": 100
+    },
+    {
+      "group": {
+        "id": "3"
+      },
+      "interface": {
+        "device": {
+          "name": "core-b"
+        },
+        "name": "vlan200",
+        "untagged_vlan": {
+          "id": "3",
+          "vid": 200
+        }
+      },
+      "priority": 100
+    }
+  ],
+  "fhrp_group_list": [
+    {
+      "group_id": 1,
+      "id": "2",
+      "ip_addresses": [
+        {
+          "address": "198.51.100.1/26",
+          "status": "active"
+        }
+      ],
+      "name": "vlan200-lab-public-200-v4",
+      "protocol": "vrrp3"
+    },
+    {
+      "group_id": 2,
+      "id": "3",
+      "ip_addresses": [
+        {
+          "address": "2001:db8:70:200::1/64",
+          "status": "active"
+        }
+      ],
+      "name": "vlan200-lab-public-200-v6",
+      "protocol": "vrrp3"
+    },
+    {
+      "group_id": 10,
+      "id": "1",
+      "ip_addresses": [
+        {
+          "address": "2001:db8:100::1/64",
+          "status": "active"
+        }
+      ],
+      "name": "vlan10-lab-infra-mgmt-v6",
+      "protocol": "vrrp3"
+    }
+  ],
+  "public_addresses": [
+    {
+      "address": "198.51.100.1/26",
+      "role": "vrrp"
+    },
+    {
+      "address": "198.51.100.10/26",
+      "role": null
+    },
+    {
+      "address": "2001:db8:70:200::1/64",
+      "role": "vrrp"
     }
   ],
   "role_prefixes": [
     {
-      "custom_fields": {
-        "max_subnet_length": 28
-      },
       "prefix": "198.51.100.0/24",
       "role": {
         "slug": "public"
       }
     },
     {
-      "custom_fields": {
-        "max_subnet_length": 64
-      },
       "prefix": "2001:db8:70::/48",
       "role": {
         "slug": "public"
       }
     },
     {
-      "custom_fields": {
-        "max_subnet_length": null
-      },
-      "prefix": "2001:db8:ffff::/64",
+      "prefix": "2001:db8:ff::/64",
       "role": {
-        "slug": "vtep"
+        "slug": "loopback"
       }
+    }
+  ],
+  "vlan_group_list": [
+    {
+      "id": "1",
+      "name": "lab-public",
+      "vid_ranges": [
+        "[200, 300)"
+      ]
     }
   ],
   "vlan_list": [
     {
+      "group": {
+        "id": "1"
+      },
+      "id": "3",
+      "name": "lab-public-200",
+      "role": {
+        "slug": "public"
+      },
+      "vid": 200
+    },
+    {
+      "group": null,
       "id": "1",
-      "name": "mgmt",
+      "name": "lab-infra-mgmt",
       "role": {
         "slug": "mgmt"
       },
       "vid": 10
     },
     {
+      "group": null,
       "id": "2",
-      "name": "underlay-a",
+      "name": "lab-infra-link-core-a-core-b",
       "role": {
-        "slug": "underlay"
+        "slug": "core-link"
       },
-      "vid": 101
-    },
-    {
-      "id": "3",
-      "name": "underlay-b",
-      "role": {
-        "slug": "underlay"
-      },
-      "vid": 102
-    },
-    {
-      "id": "4",
-      "name": "public-handoff",
-      "role": {
-        "slug": "public-handoff"
-      },
-      "vid": 300
+      "vid": 4000
     }
   ],
   "vlan_prefixes": [
     {
-      "prefix": "10.250.0.0/24",
-      "vlan": {
-        "id": "4",
-        "vid": 300
-      }
-    },
-    {
-      "prefix": "2001:db8:101::/64",
-      "vlan": {
-        "id": "2",
-        "vid": 101
-      }
-    },
-    {
-      "prefix": "2001:db8:102::/64",
+      "prefix": "198.51.100.0/26",
       "vlan": {
         "id": "3",
-        "vid": 102
+        "vid": 200
       }
     },
     {
-      "prefix": "2001:db8:250::/64",
+      "prefix": "2001:db8:10::/64",
       "vlan": {
-        "id": "4",
-        "vid": 300
+        "id": "2",
+        "vid": 4000
+      }
+    },
+    {
+      "prefix": "2001:db8:70:200::/64",
+      "vlan": {
+        "id": "3",
+        "vid": 200
+      }
+    },
+    {
+      "prefix": "2001:db8:100::/64",
+      "vlan": {
+        "id": "1",
+        "vid": 10
       }
     }
   ]

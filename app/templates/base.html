@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %} · sharpwire</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <span class="brand">sharpwire</span>
+  <nav>
+    <a href="/">Targets</a>
+    <a href="/plans">Plans</a>
+    <a href="/alerts">Alerts{% if open_alerts %} <span class="tag {{ 'bad' if critical_alerts else 'warn' }}">{{ open_alerts }}</span>{% endif %}</a>
+    <a href="/audit">Audit log</a>
+  </nav>
+  <span class="muted">{{ person.name }}</span>
+  <form method="post" action="/logout"><input type="hidden" name="csrf_token" value="{{ person.csrf_token }}"><button class="link">Log out</button></form>
+</header>
+<main>
+{% if error %}<div class="box bad">{{ error }}</div>{% endif %}
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>

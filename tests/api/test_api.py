@@ -4,7 +4,6 @@ import copy
 import hashlib
 import hmac
 import json
-from collections.abc import AsyncIterator
 from pathlib import Path
 
 import httpx
@@ -12,28 +11,17 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api._deps import get_session
 from app.config import get_settings
 from app.jobs import reconcile
-from app.main import create_app
 from app.models.job import Job
 from tests.jobs.test_reconcile import Devices, sources
 
 CAPTURE = json.loads((Path(__file__).parent.parent / "fixtures" / "routeros" / "core-a.live.json").read_text())
+# A lone CHR is master or backup depending on when it was read. Here the fake pair decides (Devices.read).
+for _row in CAPTURE["live"]["interface/vrrp"]:
+    _row.pop("master", None)
+    _row.pop("backup", None)
 TOKEN = {"Authorization": f"Bearer {get_settings().api_token}"}
-
-
-@pytest.fixture
-async def api(session_factory: async_sessionmaker[AsyncSession]) -> AsyncIterator[httpx.AsyncClient]:
-    app = create_app()
-
-    async def session() -> AsyncIterator[AsyncSession]:
-        async with session_factory() as s:
-            yield s
-
-    app.dependency_overrides[get_session] = session
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        yield client
 
 
 @pytest.fixture
@@ -130,3 +118,8 @@ async def test_a_refusal_names_the_scheme_and_bad_input_keeps_the_error_shape(ap
 async def test_the_schema_isnt_served(api: httpx.AsyncClient) -> None:
     for path in ("/openapi.json", "/docs", "/redoc"):
         assert (await api.get(path)).status_code == 404
+
+
+async def test_a_huge_webhook_body_is_refused_before_it_is_read(api: httpx.AsyncClient) -> None:
+    response = await api.post("/hooks/netbox", content=b"x" * (1024 * 1024 + 1), headers={"X-Hook-Signature": "0"})
+    assert response.status_code == 413 and response.json()["error_code"] == "body_too_large"

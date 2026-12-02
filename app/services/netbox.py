@@ -7,8 +7,9 @@ VLANs and prefixes only the active ones. NetBox caps every list at MAX_PAGE_SIZE
 The lists are separate requests, so an edit in NetBox while they're read can land between them. A plan's stale check
 (docs/03-pipeline-and-validation.md) catches that.
 
-The token needs view permission on: devices, interfaces, device roles, platforms, cables, VLANs, prefixes,
-IP addresses, ASNs, IPAM roles and tags, and on the changelog (core object changes), for the position a plan records.
+The token needs view permission on: devices, interfaces, device roles, platforms, cables, VLANs, VLAN groups,
+prefixes, IP addresses, FHRP groups and their assignments, IPAM roles and tags, and on the changelog (core object
+changes), for the position a plan records.
 Without it, NetBox hides objects instead of failing, and the build reports them as missing.
 """
 
@@ -22,9 +23,8 @@ logger = logging.getLogger(__name__)
 
 TAG = "sharpwire-managed"
 DEVICE_ROLES = ("core", "leaf", "pve-node")
-VLAN_ROLES = ("mgmt", "underlay", "public-handoff")
-VLAN_PREFIX_ROLES = ("underlay", "public-handoff")
-PREFIX_ROLES = ("vtep", "public")
+VLAN_ROLES = ("mgmt", "core-link", "public")
+PREFIX_ROLES = ("loopback", "public")
 
 
 def _strings(values: tuple[str, ...]) -> str:
@@ -38,23 +38,28 @@ _ACTIVE = "status: {exact: STATUS_ACTIVE}"
 
 LIST_QUERIES = {
     "device_list": f"""
-  device_list(filters: {{role: {{slug: {{in_list: {_strings(DEVICE_ROLES)}}}}}, {_ACTIVE}, {_TAGGED}}}, {{page}}) {{
+  device_list(filters: {{role: {{slug: {{in_list: {_strings(DEVICE_ROLES)}}}}}, {_TAGGED}}}, {{page}}) {{
     name
+    status
     role {{ slug }}
     platform {{ slug }}
     custom_fields
+    primary_ip6 {{ address }}
     interfaces {{
       name
+      description
       type
       mtu
       mode
+      enabled
       custom_fields
       lag {{ name }}
       parent {{ name }}
+      bridge {{ name }}
       untagged_vlan {{ id vid }}
       tagged_vlans {{ id vid }}
-      ip_addresses {{ address status }}
-      connected_endpoints {{ ... on InterfaceType {{ device {{ name }} }} }}
+      ip_addresses {{ address status role }}
+      connected_endpoints {{ ... on InterfaceType {{ name device {{ name }} }} }}
     }}
   }}""",
     "vlan_list": f"""
@@ -63,10 +68,17 @@ LIST_QUERIES = {
     vid
     name
     role {{ slug }}
+    group {{ id }}
+  }}""",
+    "vlan_group_list": f"""
+  vlan_group_list(filters: {{{_TAGGED}}}, {{page}}) {{
+    id
+    name
+    vid_ranges
   }}""",
     "vlan_prefixes": f"""
   vlan_prefixes: prefix_list(
-    filters: {{vlan: {{role: {{slug: {{in_list: {_strings(VLAN_PREFIX_ROLES)}}}}}}}, {_ACTIVE}, {_TAGGED}}}, {{page}}
+    filters: {{vlan: {{role: {{slug: {{in_list: {_strings(VLAN_ROLES)}}}}}}}, {_ACTIVE}, {_TAGGED}}}, {{page}}
   ) {{
     prefix
     vlan {{ id vid }}
@@ -77,15 +89,34 @@ LIST_QUERIES = {
   ) {{
     prefix
     role {{ slug }}
-    custom_fields
   }}""",
-    "asn_list": f"""
-  asn_list(filters: {{{_TAGGED}}}, {{page}}) {{
+    "fhrp_group_list": f"""
+  fhrp_group_list(filters: {{{_TAGGED}}}, {{page}}) {{
     id
-    asn
-    tags {{ slug }}
+    name
+    protocol
+    group_id
+    ip_addresses {{ address status }}
+  }}""",
+    "fhrp_assignments": f"""
+  fhrp_assignments: fhrp_group_assignment_list(filters: {{group: {{{_TAGGED}}}}}, {{page}}) {{
+    priority
+    group {{ id }}
+    interface {{ ... on InterfaceType {{ name device {{ name }} untagged_vlan {{ id vid }} }} }}
   }}""",
 }
+
+# Read after role_prefixes: every address in the public ranges, for the in-use guard.
+PUBLIC_ADDRESSES = "public_addresses"
+
+
+def public_addresses_query(ranges: list[str]) -> str:
+    return f"""
+  {PUBLIC_ADDRESSES}: ip_address_list(filters: {{parent: {_strings(tuple(ranges))}}}, {{page}}) {{
+    address
+    role
+  }}"""
+
 
 PAGE_SIZE = 1000
 
@@ -94,9 +125,9 @@ class NetBoxError(Exception):
     """NetBox couldn't be read. The message says what to check; the cause is chained."""
 
 
-def list_query(key: str, offset: int) -> str:
+def list_query(key: str, offset: int, body: str | None = None) -> str:
     page = f"pagination: {{offset: {offset}, limit: {PAGE_SIZE}}}"
-    return "{" + LIST_QUERIES[key].replace("{page}", page) + "\n}"
+    return "{" + (body or LIST_QUERIES[key]).replace("{page}", page) + "\n}"
 
 
 async def fetch_intent_snapshot(
@@ -115,17 +146,26 @@ async def fetch_intent_snapshot(
 async def _fetch(netbox_url: str, netbox_token: str, client: httpx.AsyncClient) -> dict[str, Any]:
     snapshot: dict[str, Any] = {}
     for key in LIST_QUERIES:
-        rows: list[Any] = []
-        # Page until NetBox returns an empty page: its MAX_PAGE_SIZE may be lower than PAGE_SIZE.
-        while True:
-            page = (await _post(netbox_url, netbox_token, client, list_query(key, len(rows)))).get(key)
-            if not isinstance(page, list):
-                raise NetBoxError("NetBox returned no data for the intent query.")
-            if not page:
-                break
-            rows += page
-        snapshot[key] = rows
+        snapshot[key] = await _list(netbox_url, netbox_token, client, key, None)
+    ranges = sorted(p["prefix"] for p in snapshot["role_prefixes"] if (p.get("role") or {}).get("slug") == "public")
+    snapshot[PUBLIC_ADDRESSES] = (
+        await _list(netbox_url, netbox_token, client, PUBLIC_ADDRESSES, public_addresses_query(ranges))
+        if ranges
+        else []
+    )
     return snapshot
+
+
+async def _list(netbox_url: str, netbox_token: str, client: httpx.AsyncClient, key: str, body: str | None) -> list[Any]:
+    rows: list[Any] = []
+    # Page until NetBox returns an empty page: its MAX_PAGE_SIZE may be lower than PAGE_SIZE.
+    while True:
+        page = (await _post(netbox_url, netbox_token, client, list_query(key, len(rows), body))).get(key)
+        if not isinstance(page, list):
+            raise NetBoxError("NetBox returned no data for the intent query.")
+        if not page:
+            return rows
+        rows += page
 
 
 async def _post(netbox_url: str, netbox_token: str, client: httpx.AsyncClient, query: str) -> dict[str, Any]:

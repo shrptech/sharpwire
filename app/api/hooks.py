@@ -16,12 +16,19 @@ from app.jobs import queue
 
 router = APIRouter(prefix="/hooks", tags=["hooks"])
 
+MAX_BODY = 1024 * 1024
+
 
 @router.post("/netbox", status_code=202)
 async def netbox_changed(
     request: Request, session: Session, settings: SettingsDep, x_hook_signature: str = Header(default="")
 ) -> dict[str, bool]:
+    # NetBox's event payloads are a few kilobytes: refuse a large body before reading it (an anonymous caller can try).
+    if int(request.headers.get("content-length") or 0) > MAX_BODY:
+        raise AppHTTPException(413, "The webhook body is too large.", error_code="body_too_large")
     body = await request.body()
+    if len(body) > MAX_BODY:
+        raise AppHTTPException(413, "The webhook body is too large.", error_code="body_too_large")
     expected = hmac.new(settings.netbox_webhook_secret.encode(), body, hashlib.sha512).hexdigest()
     # Bytes, not str: compare_digest refuses non-ASCII str, and a header is the caller's to choose.
     if not hmac.compare_digest(expected.encode(), x_hook_signature.lower().encode("utf-8", "replace")):

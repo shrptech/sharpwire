@@ -1,10 +1,17 @@
 # 7. Security and observability
 
-Nov 20, 2026 · Draft
+Dec 1, 2026 · Draft
 
 ## Users
 
-The web UI logs in through Kanidm OIDC with PKCE, using a port of sharpstack's `app/services/oidc.py`. That module already handles ES256, Kanidm's default, and pins the discovery endpoints. In v1 there is a single role: members of the Kanidm group `sharpwire`, read from the groups claim, can see everything and approve plans. Separate roles come [later](later.md#overrides-and-roles).
+The web UI logs in through Kanidm OIDC with PKCE, using a port of sharpstack's `app/services/oidc.py` (`app/services/oidc.py`, routes in `app/api/auth.py`). It handles ES256, Kanidm's default, and RS256, derives the algorithm from the key and never from the token, and pins the discovery endpoints on first use. In v1 there is a single role: members of the Kanidm group `sharpwire` (`OIDC_GROUP`), read from the groups claim (Kanidm's SPN, `sharpwire@<domain>`, or the bare name), can see everything and approve plans. Separate roles come [later](later.md#overrides-and-roles).
+
+- **Kanidm client:** a confidential OAuth2 client (PKCE is on by default), with redirect URL `PUBLIC_URL/auth/callback` and a scope map giving the group `sharpwire` the scopes `openid profile groups`. With the `kanidm` CLI: `kanidm system oauth2 create sharpwire "sharpwire" <PUBLIC_URL>`, `kanidm system oauth2 add-redirect-url sharpwire <PUBLIC_URL>/auth/callback`, `kanidm system oauth2 update-scope-map sharpwire sharpwire openid profile groups`, then `kanidm system oauth2 show-basic-secret sharpwire` for the secret (check the commands against the Kanidm version in use). `OIDC_ISSUER` is `https://<kanidm>/oauth2/openid/<client>`.
+- **Settings:** `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (a secret file in production), `PUBLIC_URL` (https, or http on localhost for development; the app refuses anything else), `TRUSTED_PROXIES`.
+- **Login:** `/login` keeps the PKCE verifier and nonce in `login_states` across the redirect, used once and within 10 minutes, and sets a short-lived cookie whose hash is on that row: only the browser that started a login can finish it. At most 1000 logins are in flight; the worker deletes stale ones. The callback checks state, the browser, PKCE, signature, issuer, audience, expiry, nonce and `sub`, then the group; only a path on sharpwire is a valid place to return to. A refused login is logged and audited.
+- **Sessions** are server-side (`user_sessions`), `SESSION_HOURS` long (12). The cookie holds a random token, HttpOnly, SameSite=Lax and Secure behind HTTPS, and only its hash is stored. A new login ends the session it replaces; the worker deletes expired ones. To end someone's sessions at once (they left the group, say): `DELETE FROM user_sessions WHERE name = '<name>'`. Every change also needs the session's CSRF token (`X-CSRF-Token`, or a form's `csrf_token`). Logins and logouts are in the audit log.
+- **Responses:** a Content-Security-Policy with no scripts and no framing, `Cache-Control: no-store` on everything but the stylesheet, and HSTS behind HTTPS. The proxy in front must set `X-Real-IP`; it's believed only from `TRUSTED_PROXIES`.
+- Tests stand in for Kanidm (`tests/api/test_login.py`); the real client is registered at deploy.
 
 ## Credentials
 
@@ -14,15 +21,13 @@ Target credentials are injected at deploy time as secret files (systemd credenti
 
 | Target | Account | Rights |
 | --- | --- | --- |
-| RouterOS | Local user in a dedicated group | `read`, `write`, `api`, `rest-api`. Verified on RouterOS 7.25.1 to cover all config, the armed rollback and the export. No `policy`, `ssh`, `winbox`, `ftp` or `reboot` |
-| PVE API | Token for `sharpwire@pve` | `SDN.Allocate` and `SDN.Audit` on `/sdn`, `Sys.Audit` on `/` (firewall options, per-node tasks, dry-run). No VM, storage or user rights |
-| Proxmox node | `sharpwire` user with an SSH key | Sudo restricted to the `sharpwire-node` helper. This is still **root-equivalent**, because the helper writes `/etc/network/interfaces`, whose `post-up` lines run as root. Protect the key accordingly |
+| RouterOS | Local user in a dedicated group | `read`, `write`, `api`, `rest-api`, `test`. Verified on RouterOS 7.25.1 to cover all config, the armed rollback and the export; `test` is only for the health checks' pings from the device. No `policy`, `ssh`, `winbox`, `ftp` or `reboot` |
 
-Targets accept API and SSH connections only from the controller's address on the mgmt network.
+The sharpwire account on a target logs in only from the controller's address (the user's `address` on RouterOS). The services themselves are open to the operators' ranges in the [site standard](10-site-standard.md#services).
 
 ## Alerts
 
-v1 stores alerts in an `alerts` table and shows them in the UI. Until the UI arrives in step 5, the read-only JSON API serves them (`GET /api/alerts`, with plans and targets), behind a bearer token (`API_TOKEN`, at least 16 characters, like the webhook's `NETBOX_WEBHOOK_SECRET`). The API serves no schema or docs pages without the token, so none at all. Each alert has:
+v1 stores alerts in an `alerts` table and shows them in the UI. The JSON API serves them too (`GET /api/alerts`, with targets, plans, runs and the audit log), read only, behind a bearer token (`API_TOKEN`, at least 16 characters, like the webhook's `NETBOX_WEBHOOK_SECRET`). The API serves no schema or docs pages without the token, so none at all. Each alert has:
 - a severity, target, related plan or run, and message;
 - a dedup key and topic, following sharpstack's outbox pattern, so a repeat updates the open alert;
 - automatic resolution once the condition clears;
@@ -30,16 +35,17 @@ v1 stores alerts in an `alerts` table and shows them in the UI. Until the UI arr
 
 | Event | Severity |
 | --- | --- |
-| Rollout failed, rollback fired, run interrupted | critical |
-| Corosync lost quorum, or a node restored at boot during a run | critical |
+| Rollout failed, rollback fired, run interrupted (topic `target:<name>:apply`, withdrawn when the run is settled or a later run is kept) | critical |
+| An apply refused, before or after its run started (topic `target:<name>:apply-refused`) | warning |
 | Reconcile overdue for a target | critical |
-| Cluster firewall disabled | critical |
-| A target differs from NetBox (including foreign pending SDN changes) | warning |
+| A target differs from NetBox | warning |
 | A target can't be read or planned, or NetBox can't be read | warning |
-| A cross-target check fails on live state | warning |
+| A check against live state fails | warning; two VRRP masters or none is critical |
 
 **Known gap:** nothing pages anyone, and a dead controller raises nothing. That's acceptable while every change is made by a person in the UI. Alertmanager is the first thing to add when that stops being true ([later](later.md#alerting-and-credentials)).
 
 ## Audit log
 
-The audit log mirrors sharpstack's `audit_logs`: rows written at the API layer with IP, user agent and session, with secrets redacted. It records every plan, approval, apply and rollback, with pre- and post-apply snapshots.
+The audit log mirrors sharpstack's `audit_logs`, without tenants: rows written at the API layer with the person's Kanidm name and subject (`actor_subject`, stable when a name changes), IP (`X-Real-IP` from a trusted proxy), user agent and session. It records every login, refused login and logout, approval, rejection, apply request, alert acknowledgement and settled run, with the plan as it was shown (diff, hash, warnings). What an apply did, with its log, the export taken before it, the rows it removed and health before and after, is in its run (`GET /api/runs`). Entries are never changed or deleted.
+
+**Changes need a person.** The API token only reads. Approving, rejecting and applying (`POST /api/plans/{id}/approve`, `/reject`, `/apply`) need a person logged in through Kanidm, and are refused with `login_required` otherwise.

@@ -1,49 +1,38 @@
 # 8. Testing, build plan and risks
 
-Nov 20, 2026 · Draft
+Dec 1, 2026 · Draft
 
 ## Testing
 
 - **Unit and golden tests.**
-  - Each driver's output is compared with golden files rendered from NetBox-shaped fixtures; the first goldens came from the network doc's examples, in the builder's canonical order (`tests/golden/`).
+  - Each driver's output is compared with golden files rendered from NetBox-shaped fixtures; the goldens follow the [network doc](network/public-vlan-vrrp.md)'s examples, in the builder's canonical order (`tests/golden/`).
   - Every cross-target rule has a failing fixture.
-  - Proxmox's merge is tested too: the rendered `frr.conf.local` goes through PVE's `append_local_config` and FRR templates, as in `spikes/node-linux/pve-merge/`, and the result is compared with a golden file.
   - The intent builder is tested from a GraphQL snapshot captured from NetBox 4.7.5 with the plugin, seeded with the network doc's example (`tests/fixtures/netbox/`). It must build exactly the hand-written example network, and render the same golden files.
-- **Containerlab in CI.** Two CHRs act as cores, and FRR containers as nodes running the rendered `frr.conf.local`. Every driver change must pass:
+- **Containerlab in CI.** Two CHRs act as cores. Every driver change must pass:
   - render → apply → re-read gives an empty diff;
   - a withheld disarm makes the target revert;
-  - the topology works: underlay sessions, next hops passed through (never via a core), ECMP, `vrf_public` receiving only defaults, and no /32 leaked to the cores;
-  - two FRR reloads in a row reset no session.
-- **Nested Proxmox lab.** Three nested PVE VMs, nightly and before releases. It covers SDN apply with the lock, the merge on PVE's own FRR 10.6.1, `ifreload`, the boot-time restore after a forced reboot, and corosync. sharpstack's integration suite runs against it too.
-- **Physical lab.** CRS hardware for MLAG, LACP, `l2mtu` on SFP+ and VRRP. RouterOS and PVE upgrades are validated here before a pinned version moves.
+  - VRRP: one master per VLAN and family, takeover when the master stops, no preemption when it returns.
+- **Physical lab.** CRS hardware for MLAG, LACP, `l2mtu`, the range bridge VLAN row and the VRRP filter. RouterOS upgrades are validated here before a pinned version moves.
+
+Until containerlab is in CI, the CHR lab in `spikes/routeros/` is run by hand.
 
 ## Build plan
 
-Drift detection ships first, read-only, so the diff engine is proven before sharpwire writes anything.
+The goal of phase 1 is getting config from NetBox to the MikroTik devices. Drift detection ships first, read-only, so the diff engine is proven before sharpwire writes anything.
 
-0. **sharpstack prerequisites**, in sharpstack, in parallel with steps 1–4, and finished before step 6 ([sharpstack integration](09-sharpstack-integration.md#sharpstack-prerequisites-for-sharpwire-v1)).
-1. **Spikes: done** (`spikes/`). Still open, for the labs:
-   - the SDN apply end to end, including what a single node's failure looks like and re-staging after `/rollback`;
-   - the merge on FRR 10.6.1;
-   - overlay BFD at default timers during a core failure;
-   - corosync and HA fencing with the boot-time restore;
-   - BFD from the cores to FRR on non-listening connections;
-   - `l2mtu`, LACP and MLAG on hardware.
-2. **Intent builder and NetBox plugin:**
-   - the two plugin models, the custom fields, roles and tags ([Intent model](02-intent-model.md)): **done** (`netbox-plugin/`, NetBox 4.7);
-   - the GraphQL builder: **done** (`app/intent/builder.py`, `app/services/netbox.py`);
-   - the node bootstrap package, with the helper's read and rollback commands: **done** (`node/`). Writing and applying the files comes with step 6, as a helper upgrade.
-3. **Read-only drivers** for RouterOS and Proxmox, with drift detection and alerts. No operator UI yet: plans and alerts are served by a read-only JSON API, and the UI comes with approvals in step 5.
-   - 3a. The plan model and the RouterOS diff, with its guards and warnings: **done** (`app/schemas/plan.py`, `app/drivers/routeros/`);
-   - 3b. RouterOS live fetch over REST, with the field defaults checked against a CHR capture: **done** (`app/drivers/routeros/client.py`, `tests/fixtures/routeros/`). Leafs are tested from simulated device views until the hardware lab, since a CHR has no MLAG;
-   - 3c. Targets, plans, alerts and the Postgres job queue; the 5-minute reconcile and the NetBox event rules; the JSON API: **done** (`app/models/`, `app/jobs/`, `app/api/`). It plans the cores and leafs;
-   - 3d. Proxmox SDN render and read;
-   - 3e. Node file renders, read through the helper over SSH (paramiko);
-   - 3f. Cluster files and the cluster firewall's `enable` option.
-4. **Cross-target validation**, run continuously against live state.
-5. **Core apply:** plans, the stale check, approvals in the UI, armed rollback, serial rollout.
-6. **Proxmox apply:** SDN first, then node files.
-7. **Bring up the public zone** through sharpwire, in the lab and then in production.
+**Done**, for the EVPN design, and kept: the NetBox plugin, the intent builder, the RouterOS render, diff, plan and REST fetch, and targets, plans, alerts, the job queue, reconcile and the JSON API. The node helper (`node/`) is done too, and waits for [Proxmox targets](later-proxmox.md).
+
+1. **Spikes:**
+   - on a CHR pair: the REST defaults. **Done:** IPv4 VRRP (it needs a link-local /32 of the core's own) and failover without preemption, and `mlag-peer-port`. **Done on hardware** for IPv6: a backup that takes no traffic, and the firewall on the VRRP route with L3 offload on;
+   - on hardware: REST with MLAG, the range bridge VLAN row, the protocol 112 filter, STP edge settings, `l2mtu`;
+   - on a PVE node: that the VLAN zone keeps VMs off VLAN 10, which `vmbr0` carries for mgmt.
+2. **Intent rework (done):** public VLANs, one FHRP group per family, the VLAN group, the core bridge, the core loopbacks and both core links in the model, builder, GraphQL query, validation, provisioning and seed; the underlay, handoff, node ASNs and node loopbacks out. Re-capture the NetBox snapshot.
+3. **RouterOS rework (done):** render the core bridge, VRRP, the loopback, the core links and the range row, and drop the BGP, BFD and filter rows; extend the mgmt hard guard to VRRP, the loopback and the core links, let it accept a node's bond added to or removed from a leaf, and add the in-use guard (done).
+4. **Cross-target validation against live state (done),** on every reconcile: one master per gateway, the leafs carrying every core VLAN, the MLAG pair agreeing, and `local.address` on every BGP connection ([checks](03-pipeline-and-validation.md#against-live-state)).
+5. **Core apply (done):** the engine (stale check, export, armed rollback, health checks, guarded disarm; done, proven on the CHR lab), runs with the per-target lock, the pair check, the advised core order and crash recovery (done), approvals and the audit log, Kanidm login, and the server-rendered UI.
+6. **BGP from NetBox:** upstream and core-to-core sessions with their filters, read from `netbox_bgp`, once core apply is proven ([later](later.md#core-intent-beyond-v1)). Until then they're by hand.
+7. **Leaf apply**, after the hardware spikes.
+8. **Bring up the public network** through sharpwire, in the lab and then in production.
 
 What follows v1 is in [later](later.md).
 
@@ -51,20 +40,25 @@ What follows v1 is in [later](later.md).
 
 | Risk | Mitigation |
 | --- | --- |
-| A bad SDN apply hits every node, and PVE keeps going past failures | Validation; the lab gate; pending must equal the plan; per-node task checks; controller-driven restore |
-| A second SDN writer (sharpstack, or a person in the GUI) | sharpstack's SDN calls and rights removed; pending changes block applies; drift alerts |
-| A host-networking push cuts mgmt and corosync, and HA fencing reboots the node onto the broken config | The armed timer plus the boot-time restore; the mgmt hard guard; one node at a time; IPMI |
-| The `frr.conf.local` merge drops a line, or a duplicated setting resets BGP sessions cluster-wide on every apply | The `frr.conf.local` rules; the post-merge and reload-stability checks; golden tests of the merge |
-| The SDN lock has no expiry, and `pve-sdn-commit` applies pending changes at boot | Crash recovery force-releases the lock; staged changes never outlive one apply |
+| A VM takes over a gateway with VRRP or ARP | The leaf VRRP filter, and the PVE firewall on every NIC ([Isolation](network/public-vlan-vrrp.md#isolation)) |
+| A core keeps the gateways after losing its upstream | iBGP between the cores over a direct link, with VLAN 4000 over the leafs as a second path |
+| RouterOS picks a new source address for a BGP session when an address is added | `local.address` on every connection, checked before the plan and after it |
+| A change is kept although its rollback already fired | The change, the pending rollback and the time left are checked before disarming |
+| A push to both cores breaks every gateway | One core at a time, with the pair checked in between |
+| Proxmox is set up by hand, so a wrong `bridge-vids` or VNet tag goes unseen | Few objects and one procedure, until [Proxmox targets](later-proxmox.md) |
 | RouterOS has no atomic commit; a one-shot rollback misses its time while the router is down; `/execute` returns 200 on errors | The rollback is armed before the first op, with a second `startup` entry; `ret` is checked every time; CI rollback tests |
 | RouterOS REST and BGP behaviour change between 7.x releases | Pinned versions; hardware lab gate |
-| A missing VLAN on the peer-link breaks node pairs without BFD noticing | The leaf VLAN rule, checked continuously against live state |
+| A missing VLAN on the peer-link gives two masters, or VMs with no gateway | The leaf VLAN rule, checked continuously against live state |
 | The operator applies a multi-target procedure in the wrong order | Each plan's validation rejects references to things that don't exist yet; the stale check |
 | Nothing pages in v1 | Acceptable while changes are human-driven; Alertmanager comes first [later](later.md#alerting-and-credentials) |
 
 ## Open questions
 
-- [ ] Leaf STP priority and ICCP values, to be written into the [rules](02-intent-model.md#routeros) when the leafs are first configured.
+- [ ] Whether MLAG's ICCP runs untagged on the peer-link: the render admits only tagged frames there, which may block it. Check on the CRS317 pair before leaf apply.
+- [ ] Leaf STP priority, ICCP values and the VRRP filter, to be written into the [rules](02-intent-model.md#routeros) when the leafs are first configured.
+- [ ] The cores' certificates name only their cloud DNS names: the driver needs a name override, or certificates that cover the loopbacks.
+- [ ] The network doc's [open questions](network/public-vlan-vrrp.md#open-questions).
+- [ ] A plan that changes BGP next hops re-sends full tables, and the other core takes several minutes to settle: longer than the fixed 5-minute rollback. A longer timer for such plans, before [build step 6](#build-plan).
 - [ ] One operator identity: should sharpstack's platform admins also log in with Kanidm?
 - [ ] A short CLI alias (`swire`?).
 

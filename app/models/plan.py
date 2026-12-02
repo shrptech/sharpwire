@@ -22,7 +22,13 @@ class Plan(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "plans"
     __table_args__ = (
         check_in("status", PlanStatus, "ck_plan_status"),
-        Index("uq_plans_target_id", "target_id", unique=True, postgresql_where=text("status = 'open'")),
+        # One current plan per target: open, or approved and waiting to be applied.
+        Index(
+            "uq_plans_target_id",
+            "target_id",
+            unique=True,
+            postgresql_where=text("status IN ('open', 'approved')"),
+        ),
         Index("ix_plans_target_id_created_at", "target_id", "created_at"),
     )
 
@@ -43,3 +49,9 @@ class Plan(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Who approved or rejected it, and when (a person logged in through Kanidm).
+    decided_by: Mapped[str | None] = mapped_column(String)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Who asked for the approved plan to be applied: the run records it.
+    apply_requested_by: Mapped[str | None] = mapped_column(String)
+    apply_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

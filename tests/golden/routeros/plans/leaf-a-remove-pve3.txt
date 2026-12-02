@@ -1,0 +1,4 @@
+~ /interface/bridge/vlan bridge=bridge1 vlan-ids=10: tagged: bridge1,bonding1,bonding11,bonding12,bonding101,bonding102,bonding103 -> bridge1,bonding1,bonding11,bonding12,bonding101,bonding102
+~ /interface/bridge/vlan bridge=bridge1 vlan-ids=200-299: tagged: bonding1,bonding11,bonding12,bonding101,bonding102,bonding103 -> bonding1,bonding11,bonding12,bonding101,bonding102
+- /interface/bridge/port bridge=bridge1 interface=bonding103
+- /interface/bonding name=bonding103

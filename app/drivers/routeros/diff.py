@@ -9,7 +9,7 @@ What it does with each row (docs/04-drivers.md#routeros-cores-and-leafs):
   without the marker is adopted, by setting its comment;
 - a live row carrying sharpwire's marker that's no longer rendered is removed;
 - any other live row is unmanaged: reported, never changed;
-- baseline rows (physical ports) and settings menus are only ever set. A missing one is a problem;
+- baseline rows (physical ports) are only ever set. A missing one is a problem;
 - dynamic rows are invisible.
 
 Some live states have no safe plan, and stop the plan as a problem for an operator to fix by hand (LiveStateError):
@@ -29,6 +29,7 @@ moves with its adds, then removes in reverse dependency order (dependents first)
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from ipaddress import ip_interface
 from itertools import count
 
 from app.drivers.routeros.fields import FIELDS, Field, normalise
@@ -36,7 +37,7 @@ from app.drivers.routeros.resources import Resource, ResourceKind, owned
 from app.schemas.plan import Op, Unmanaged
 
 LiveRow = Mapping[str, str]
-# Menu path -> its rows. A settings menu may be given as its single row.
+# Menu path -> its rows. A menu given as a single row (RouterOS does that for one-row menus) is read as a list.
 LiveState = Mapping[str, Sequence[LiveRow] | LiveRow]
 
 
@@ -52,10 +53,10 @@ MENUS: Mapping[str, Menu] = {
     "interface/ethernet": Menu("baseline", ("name",)),
     "interface/bonding": Menu("item", ("name",)),
     "interface/bridge": Menu("item", ("name",)),
-    "interface/bridge/mlag": Menu("settings", ()),
     "interface/bridge/port": Menu("item", ("bridge", "interface")),
     "interface/bridge/vlan": Menu("item", ("bridge", "vlan-ids")),
     "interface/vlan": Menu("item", ("name",)),
+    "interface/vrrp": Menu("item", ("name",)),
     "ipv6/address": Menu("item", ("address", "interface")),
     "ip/address": Menu("item", ("address", "interface")),
     "routing/bgp/instance": Menu("item", ("name",)),
@@ -176,7 +177,33 @@ def _conflicts(path: str, wants: list[Resource], rows: list[LiveRow]) -> list[st
                     f"VLAN {desired['vlan-id']} on {desired['interface']} is {row.get('name')} on the device, but "
                     f"{desired['name']} in NetBox. Rename it by hand first."
                 )
+            elif path == "interface/vrrp" and all(
+                _compared(path, row, f) == _compared(path, desired, f) for f in ("interface", "vrid", "v3-protocol")
+            ):
+                problems.append(
+                    f"VRID {desired['vrid']} ({desired.get('v3-protocol', 'ipv4')}) on {desired['interface']} is "
+                    f"{row.get('name')} on the device, but {desired['name']} in NetBox. Two would fight over the "
+                    "gateway: rename or remove it by hand first."
+                )
+            elif (
+                path in ("ip/address", "ipv6/address")
+                and row.get("dynamic") != "true"
+                and row.get("interface") != desired.get("interface")
+                and _same_ip(row.get("address"), desired.get("address"))
+            ):
+                problems.append(
+                    f"{desired['address']} is on {row.get('interface')} on the device, but NetBox puts it on "
+                    f"{desired['interface']}. Remove it there by hand first."
+                )
     return problems
+
+
+def _same_ip(a: str | None, b: str | None) -> bool:
+    """The same host address, whatever the masks."""
+    try:
+        return a is not None and b is not None and ip_interface(a).ip == ip_interface(b).ip
+    except ValueError:
+        return False
 
 
 def _managed(path: str, values: Mapping[str, str]) -> dict[str, str | None]:
@@ -272,16 +299,6 @@ def _diff_menu(
     forward: list[Op] = []
     removes: list[Op] = []
     unmanaged: list[Unmanaged] = []
-
-    if menu.kind == "settings":
-        if not rows:
-            problems.append(f"The device has no /{path} settings.")
-            return forward, removes, unmanaged
-        for want in wants:
-            new, old = _changes(path, want, rows[0])
-            if new:
-                forward.append(Op(action="set", path=path, key={}, fields=new, before=old))
-        return forward, removes, unmanaged
 
     rendered = {_identity(path, dict(w.fields)) for w in wants}
     by_identity: dict[tuple[str | None, ...], LiveRow] = {}
@@ -394,7 +411,7 @@ def simulate(live: LiveState, ops: Iterable[Op], menus: Iterable[str]) -> dict[s
             row = {".id": f"*sw{next(new_ids)}", **{k: v for k, v in op.fields.items() if v is not None}}
             place(op.path, row, op.place_before)
         elif op.action == "set":
-            row = rows[find(op.path, op.key)] if MENUS[op.path].kind != "settings" else rows[0]
+            row = rows[find(op.path, op.key)]
             for name, value in op.fields.items():
                 if value is None:
                     row.pop(name, None)
@@ -423,12 +440,12 @@ def as_resources(live: LiveState, ops: Sequence[Op], menus: Iterable[str]) -> li
         menu = MENUS[path]
         for position, row in enumerate(live_rows(live, path)):
             values = {k: v for k, v in _managed(path, row).items() if v is not None}
-            if menu.kind == "settings":
-                out.append(Resource(path=path, fields=tuple(values.items()), key_fields=(), kind="settings"))
-                continue
             for name in menu.key:
                 # A routing menu leaves out a field never written, keys included: absent and "" compare the same.
                 values.setdefault(name, row.get(name, ""))
+            if menu.kind == "baseline" and "comment" in _spec(path):
+                # Kept even when empty, so the inverse of setting a port's first comment clears it again.
+                values.setdefault("comment", "")
             if menu.kind != "baseline" and not _owned(path, row):
                 if (path, _identity(path, row)) not in touched:
                     continue

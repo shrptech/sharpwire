@@ -1,60 +1,76 @@
 # 3. Pipeline and validation
 
-Nov 20, 2026 · Draft
+Dec 1, 2026 · Draft
 
 Push and drift detection share one pipeline: a non-empty plan means the target differs from NetBox, whatever the cause.
 
 ## Pipeline
 
 1. **Build intent.** Read NetBox into the intent model ([Intent model](02-intent-model.md)).
-2. **Validate.** Per-target checks, cross-target checks, then the hard guards.
-3. **Render.** The driver turns intent into its own objects:
-   - RouterOS: resources keyed by natural keys, never `.id`.
-   - Proxmox SDN: API objects keyed by ID.
-   - Proxmox node and cluster files: whole files, parsed into stanzas so the diff stays readable.
-4. **Fetch live state.** Read via RouterOS REST, the PVE API, or SSH (node files). Normalize, then drop dynamic entries and the driver's baseline.
+2. **Validate.** Per-target checks and cross-target checks on the intent. The hard guards run on the diff's ops (step 6).
+3. **Render.** The driver turns intent into its own objects. For RouterOS: resources keyed by natural keys, never `.id`.
+4. **Fetch live state.** Read via RouterOS REST. Normalize, then drop dynamic entries and the driver's baseline.
 5. **Diff.** Object-level add, set and remove, plus move ops for ordered lists. Ops are sorted by dependency and make-before-break: adds and sets first, referenced objects before the objects that use them, then removes, dependents first. The inverse ops come from simulating the plan on the live state and diffing back to it, and the same simulation proves the plan converges: diffing its result against the render gives no ops.
 6. **Plan.** Immutable and hashed. It holds the NetBox changelog position it was built from, a live-state fingerprint, ordered ops, inverse ops, a readable diff, and any [plan warnings](02-intent-model.md#plan-warnings).
 
-Each driver pins the RouterOS or PVE versions it supports and refuses to plan against anything else.
+Each driver pins the RouterOS versions it supports and refuses to plan against anything else.
 
 ## Plan lifecycle
 
 - **One open plan per target.** A new plan supersedes the target's previous unapproved one. The same plan seen again (same hash: target, ops and live-state fingerprint) is kept, so drift seen every 5 minutes is one plan. An empty plan supersedes the open one with nothing: the target is back in sync.
-- **One kind of plan.** sharpwire doesn't classify plans as intent or drift. The plan shows the NetBox changelog entries since the target's last successful apply, so the approver can see whether NetBox changed or the device did.
+- **One kind of plan.** sharpwire doesn't classify plans as intent or drift. The plan records the NetBox changelog position it was built from, so the approver can look up what changed in NetBox since; showing those entries in the plan comes [later](later.md).
 - **Rejection.** A rejected plan is recorded by its hash, and the same hash isn't raised again.
-- **Stale.** If live state changed before apply, the approval is void and the recomputed plan needs a fresh one ([Stale check](05-apply-and-rollout.md#stale-check)).
-- **sharpwire's own NetBox writes** (VNet `status`) use a dedicated NetBox user that event rules ignore.
+- **Approved.** An approved plan stays the target's current plan while the same plan is seen again. A different one supersedes it, so an approval is for exactly one plan. After an apply it ends `applied` (kept) or `failed` (rolled back or interrupted); the runs that applied it are recorded with it.
+- **Stale.** If the device or NetBox changed before apply, the approval is void and the recomputed plan needs a fresh one ([Stale check](05-apply-and-rollout.md#stale-check)).
+- **Mid-apply.** A reconcile doesn't plan a target with an apply in progress.
+- **Seen again.** A plan found again unchanged (same hash) takes the guard violations and warnings of today's draft: what the guards see (NetBox's addresses in use, the BGP connections, which core is master) can change without the ops changing. An approved plan that now breaks a guard goes back to open, its approval and apply request void.
 
 ## Validation
 
 ### Per target
 
 - Schema, and every address inside its VLAN's prefix.
-- No duplicate addresses, BGP peers, VNIs or VLAN IDs.
-- MTU: zone MTU + 70 ≤ underlay MTU; every port's `l2mtu` is at least its bond's MTU + 4.
-- Proxmox: no gateway on underlay VLANs, `accept_ra 0` on static interfaces, and `source /etc/network/interfaces.d/*` present.
+- No duplicate addresses or VLAN IDs.
+- MTU: every port's `l2mtu` is at least its MTU + 4 (its bond's on a leaf); no VLAN interface has a larger MTU than its bond.
+- Each leaf's `mlag-id`s are unique; a fabric bond has no untagged VLAN; a core's loopback is on `lo`.
 
 ### Cross-target
 
-These checks are the main reason to drive the whole network from one model. Each one guards a failure the network doc calls out, often one that BFD or BGP can't detect. Most are implemented in `app/intent/models.py`.
+These checks are the main reason to drive the whole network from one model. Each one guards a failure the network doc calls out, often one the devices can't detect. Most are implemented in `app/intent/models.py`.
 
 | Rule | Guards against |
 | --- | --- |
-| Node ASNs are unique and differ from the core, handoff and overlay ASNs; router-ids are unique | A node's /128 dropped as an AS-path loop; BGP confusion |
-| Each underlay VLAN has exactly one core; each core is on exactly one underlay VLAN; every node has an address on every underlay VLAN | Half the ECMP paths missing |
-| Node loopbacks are /128s inside the VTEP range | Loopbacks the cores' filters reject |
-| Each core has exactly one `ul-in-*` chain and connection per managed node, and none for absent nodes | A missing node /128, or stale sessions |
-| The SDN controller's peers are exactly the managed nodes' loopbacks | Missing EVPN sessions |
-| Leaf bonds carry the right VLANs: node bonds carry mgmt, every underlay VLAN and the handoff; a core's bond carries mgmt, that core's underlay VLAN and the handoff; the peer-link carries every VLAN any bond carries | Broken node pairs that BFD can't see (network doc Step 4c) |
+| Each core has exactly one interface on mgmt and on every public VLAN that has a subnet | A gateway with no backup |
+| No core has an address of its own on mgmt or a public VLAN, only the virtual one ([why](network/public-vlan-vrrp.md#step-2-cores)). The exception is the link-local /32 IPv4 VRRP needs, which every core has on each VLAN with an IPv4 subnet | Replies dropped by a stateful filter; mgmt traffic offloaded past the firewall |
+| Each core has one loopback /128, its primary IPv6, inside the loopback prefix | No way to reach one core in particular |
+| On each of those VLANs, both cores' interfaces are assigned to the same FHRP groups: one per family the VLAN has a subnet in, each with protocol `vrrp3`, a VRID 1–255 and exactly one virtual address. The VLAN's groups for one family never number more than one | Two masters for one gateway, or none |
+| Every subnet has exactly one virtual address, inside it with the subnet's mask, that isn't also assigned to a device | No gateway, a master with no route onto the VLAN, or a duplicate address |
+| The two priorities differ, and both are 1–254 | An undefined master; 255 means "owner", which ignores preemption |
+| Public VLANs lie inside the VLAN group's range, and the range excludes the mgmt VLAN | VLANs the leafs don't carry; mgmt reachable from VMs |
+| Public subnets fall inside a public range and don't overlap | Subnets that aren't announced upstream |
+| Every bond carries mgmt; the core link VLAN is on the core bonds and the peer-link only, and no leaf has an interface on it; the peer-link carries every VLAN any bond carries | Both cores master, or VMs without a gateway; a tenant on the core link |
 | The same bonds, `mlag-id`s, peers and VLANs on both leafs; the peer-link is not an MLAG bond | MLAG not forming one LAG |
-| Public subnets fall inside a public range and within its maximum length | Subnets not advertised, or /32s leaked |
+| Each leaf has exactly one bond to each core, each core's bond has a member on each leaf, and each leaf has an active mgmt address | A NetBox edit taking a core's mgmt and VLANs away with only a warning; no way to reach a leaf |
+| Exactly two cores, each with a direct cable to the other | No pair to fail over to |
+
+### Against live state
+
+The rules above check NetBox. Every reconcile also checks the network as the devices have it, once it has read every managed target: drift shows a device that differs from NetBox, but not two devices that disagree with each other, rows sharpwire doesn't manage, or runtime state. The checks read the rows they need read only, and never add ops to a plan.
+
+| Check | Guards against |
+| --- | --- |
+| Each gateway (a VRRP interface name on the cores) has exactly one master | Two masters after a split, or no gateway |
+| Every VLAN a core has a VLAN interface on, hand-made ones included, is in a bridge VLAN row on both leafs, tagged on the peer-link and on the bond to that core | A VLAN the leafs drop: VMs without a gateway, or both cores master |
+| The leafs agree: the same MLAG bonds with the same `mlag-id`s, and both bridges' `mlag-peer-port` set | MLAG not forming one LAG |
+| Every BGP connection on a core has `local.address` | A session moving to a new source address when an address is added, and dropping. A plan that adds an address to that core is also rejected ([hard guards](#hard-guards)) |
+
+Each failing check is one alert (topic `fabric:<check>`), withdrawn when the check passes again. A check that needs a target that couldn't be read is skipped that run: the target has its own alert.
 
 ### Hard guards
 
 A plan is rejected, with no way to override, if it:
 
-- changes what the controller's management session depends on. On a node: the mgmt address, gateway and VLAN on `bond0.10`, the members of `bond0`, and the IPv6 default route. On a RouterOS device, its mgmt path, now or once applied: the mgmt VLAN interface and its addresses; on a core the bond under it and the bond's member ports; on a leaf the bridge, the bridge VLAN rows carrying the mgmt VLAN, and the bridge ports and bonds that carry it. Removing any of those, changing a bond's mode or members, disabling one, a bridge's VLAN filtering, the mgmt bridge VLAN, or a carrying bridge port's bridge or frame types is rejected. Other changes on the path (MTU, LACP rate) are a [warning](02-intent-model.md#plan-warnings). Adopting one of these rows, by setting only sharpwire's marker, is allowed;
-- changes more than one corosync link (once corosync apply exists);
-- would leave a redundancy group (the core pair, the leaf pair, the PVE cluster) with no healthy member, for example by touching both cores in one step;
-- removes a VNet, subnet or zone that is still in use: NetBox holds IP addresses inside its prefixes, or a sharpstack `PlatformSubnet` references it. Without this, deleting a VNet in NetBox would remove the bridge under running VMs.
+- changes what the controller's management session depends on, now or once applied: the mgmt VLAN interface and its addresses; on a core **the loopback (`lo` and its /128, the address sharpwire connects to), the core-link interfaces and their addresses (the direct port and the core link VLAN interface, which carry the session to the core that isn't master)**, the bond under mgmt and the bond's member ports, **and the mgmt gateway's VRRP interface and virtual address**; on a leaf the bridge, the bridge VLAN rows carrying the mgmt VLAN, and the peer-link and the bonds to the cores, with their bridge ports and member ports. A node's bond carries mgmt too, but not the controller's session, so it isn't on the path. Removing any of those, changing a loopback or core-link address, changing a bond's mode or members, disabling one, a bridge's VLAN filtering, the mgmt bridge VLAN (other than only adding or removing a node's bond in its tagged list, which a new or removed node needs and is a warning), a carrying bridge port's bridge or frame types, or the mgmt VRRP's interface, VRID, version or protocol is rejected. Other changes on the path (MTU, LACP rate, VRRP priority) are a [warning](02-intent-model.md#plan-warnings). Adopting one of these rows, by setting only sharpwire's marker, is allowed;
+- would leave a redundancy group (the core pair, the leaf pair) with no healthy member, for example by touching both cores in one step. This one is enforced when an apply starts, by the pair check ([rollout](05-apply-and-rollout.md#rollout)), not on the plan;
+- adds an address to a core that has a BGP connection without `local.address` on live state;
+- removes a public VLAN that is still in use from a core or the leafs (its interface, addresses, VRRP or bridge VLAN row): NetBox holds IP addresses in the subnets on the device now, other than the cores' own and the virtual ones. The subnet comes from the device's gateway address that the plan removes, since NetBox may no longer have it; moving a gateway within its subnet isn't a removal. Growing a subnet isn't a removal either. On a leaf, removing or narrowing the public range row is guarded while NetBox has any address in use in the public ranges; widening it isn't. A gateway whose subnet lies outside every public range NetBox still has can't be checked, so removing it is refused too: put the range back, or remove the gateway by hand. Without this, deleting a VLAN in NetBox would remove the gateway under running VMs.

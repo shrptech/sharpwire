@@ -1,8 +1,8 @@
 # Later and phase 2
 
-Nov 20, 2026 · Draft
+Dec 1, 2026 · Draft
 
-Everything here is designed but **not built in v1**. The v1 docs (01–09) describe only what v1 does. When an item moves into scope, move its text into the v1 doc it belongs to and delete it here.
+Everything here is designed but **not built in v1**. The v1 docs (01–10) describe what v1 does; the site standard (10) also covers what's configured by hand. When an item moves into scope, move its text into the v1 doc it belongs to and delete it here.
 
 ## Later in phase 1
 
@@ -14,14 +14,14 @@ A NetBox change that touches several targets becomes one **change set**: one app
 
 A change class is a declarative policy: the target types it applies to, the object types and fields that may change, add-only operations, value constraints and a max op count. A change set auto-applies only if all its ops match one class. It still goes through the stale check, armed rollback and health checks. Removals always go to a human, drift never matches a class, and no class touches a core, a leaf or a node's host files. Adds a `change_class` to plans by migration.
 
-- **`public-vnet`:** add a VNet in zone `public` and its subnets inside the public ranges. No router config changes, because the cores and nodes already accept those ranges.
+- **`public-vnet`:** add a VNet in zone `public` for an applied public VLAN.
 - **`customer-onboard`** (phase 2): see below.
 
 The sharpstack API lets sharpstack request plans by scope and receive status callbacks. A controller-issued token can request plans and read status, but can't approve. sharpstack must show `awaiting_approval` and `blocked_by_freeze` to customers instead of timing out.
 
 ### Plugin allocation
 
-A plugin API call allocates numbers in one NetBox transaction, so callers never pick them and two requests can't race: public VNet tags and subnets now, and customer NN, NAT IPv4 and /56 in phase 2.
+A plugin API call allocates numbers in one NetBox transaction, so callers never pick them and two requests can't race: public VLANs, subnets and FHRP groups in phase 1, and customer NN, NAT IPv4 and /56 in phase 2.
 
 ### Freezes
 
@@ -31,18 +31,18 @@ A freeze blocks all applies, change classes included, with no override. Drift de
 
 Changes to protected objects become blocked unless an admin overrides them, recorded in the audit log. In v1 they're only warnings on the plan ([Intent model](02-intent-model.md#plan-warnings)). Roles grow to viewer, approver and admin.
 
-### More apply targets
+### Proxmox targets
 
-- **Leafs:** apply, leaf by leaf, after a spike on RouterOS REST with MLAG.
-- **Cluster files:**
-  - `datacenter.cfg` is written through pmxcfs with no armed rollback.
-  - `corosync.conf` changes one link at a time, never while the other link is down. The rollback is armed on every node: each helper restores its local `/etc/corosync/corosync.conf` and restarts corosync, which works even without quorum. This needs a spike.
-- **Cluster firewall rules:** default policies, sharpwire's cluster rules and security groups, and node host rules (allowing TCP 179, UDP 3784-3785, 4784 and 4789 on the underlay VLANs). Writing needs Sys.Modify on `/`.
-- **Guest isolation cross-check:** alert when a NIC on a public VNet lacks `firewall=1`, or its VM's firewall lacks `enable=1`/`ipfilter=1`. Needs `VM.Audit` on `/vms`. Today this is sharpstack's area.
+SDN, node files, cluster files and the firewall `enable`: [Proxmox targets](later-proxmox.md). Beyond that design:
+
+- **Cluster firewall rules:** default policies, sharpwire's cluster rules and security groups. Writing needs Sys.Modify on `/`.
+- **Guest isolation cross-check:** alert when a NIC on a public VNet lacks `firewall=1`, or its VM's firewall lacks `enable=1`/`ipfilter=1`. Needs `VM.Audit` on `/vms`. With VLANs and VRRP this matters more, because such a NIC can hijack the gateway.
 
 ### Core intent beyond v1
 
-Upstream ISP sessions, their filters and announced aggregates (a plugin model, sessions protected), VRRPv3 for the mgmt gateway (NetBox FHRP groups), the firewall, and system services (config contexts). Once these are in NetBox, the cores' managed scope becomes fully declarative: any row in a managed menu that isn't rendered is removed.
+Upstream and core-to-core BGP, with their filters and announced aggregates, join v1 right after VRRP ([build plan](08-testing-build-plan-risks.md#build-plan)); their design moves to the v1 docs when that step starts. The rest stays later.
+
+Upstream ISP sessions, their filters and announced aggregates (from the NetBox BGP plugin, `netbox_bgp`, which already holds another site's external sessions, rather than a model of sharpwire's own; sessions protected), iBGP between the cores, the firewall, and system services (config contexts). Once these are in NetBox, the cores' managed scope becomes fully declarative: any row in a managed menu that isn't rendered is removed.
 
 ### Alerting and credentials
 
@@ -53,9 +53,11 @@ Upstream ISP sessions, their filters and announced aggregates (a plugin model, s
 
 ## Phase 2: VPC
 
+Postponed Dec 1, 2026, with everything it stands on: the EVPN underlay (VLANs 101/102, loopbacks, node ASNs, BGP and BFD on the cores), the EVPN controller, VRFs and FRR on the nodes, and corosync link1. The design is the [EVPN doc](network/proxmox-evpn-ipv6-underlay.md); the core render for it was built, and replaced by the VLAN render in build steps 2 and 3; it's in git history. The public network stays on VLANs and VRRP.
+
 ### Network
 
-One zone, VRF and L3VNI per customer (`cNN`, L3VNI `100NN`). Private IPv4 may overlap between customers; each customer gets one NAT IPv4 and a routed IPv6 /56. Traffic exits via a VyOS pair (network doc Step 6 and Appendix B). The cores get VLAN 310, the `nat-in` chain and NAT outside connections to each gateway.
+One zone, VRF and L3VNI per customer (`cNN`, L3VNI `100NN`). Private IPv4 may overlap between customers; each customer gets one NAT IPv4 and a routed IPv6 /56. Traffic exits via a VyOS pair ([EVPN doc](network/proxmox-evpn-ipv6-underlay.md) Step 6 and Appendix B). The cores get VLAN 310, the `nat-in` chain and NAT outside connections to each gateway.
 
 ### Derived values
 
@@ -70,7 +72,7 @@ One zone, VRF and L3VNI per customer (`cNN`, L3VNI `100NN`). Private IPv4 may ov
 
 - **Transport:** the HTTP API with commit-confirm. Fall back to the RouterOS pattern if commit-confirm is missing; spike first.
 - **Scope:** the whole config tree, apart from the sharpwire login and dynamic entries.
-- **Models:** the shared config (underlay, EVPN to every node and the other gateway, `outside` VRF, active/standby policy), per-VRF conntrack zones with optional `conntrack-sync`, and the per-customer block from network doc B.5.
+- **Models:** the shared config (underlay, EVPN to every node and the other gateway, `outside` VRF, active/standby policy), per-VRF conntrack zones with optional `conntrack-sync`, and the per-customer block from EVPN doc B.5.
 - **Version gate:** the driver refuses to plan a second customer with an overlapping range unless the version is verified to separate conntrack per VRF.
 - **Health checks:**
   - underlay sessions to both cores;
@@ -105,7 +107,7 @@ sharpstack today has:
 - one IPv4 pool with no overlap;
 - no limit on customers.
 
-The network doc has one zone per customer, a /56, overlapping private IPv4 with one NAT IPv4 each, and at most 99 customers. sharpstack's VPC model will be rewritten to match; the mapping is decided before phase 2 starts.
+The EVPN doc has one zone per customer, a /56, overlapping private IPv4 with one NAT IPv4 each, and at most 99 customers. sharpstack's VPC model will be rewritten to match; the mapping is decided before phase 2 starts.
 
 ### Phase 2 risks and open questions
 

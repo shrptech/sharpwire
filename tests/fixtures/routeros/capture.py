@@ -25,6 +25,10 @@ The CHR is only reachable from inside the container (or through that forward), s
     docker cp sw-chr:/lab/core-a.live.json /tmp/ && \\
         uv run python -m tests.fixtures.routeros.capture store core-a /tmp/core-a.live.json
 
+The CHR serves HTTPS with a certificate from its own CA. To trust it from the host, export the CA on the CHR
+(`POST /rest/certificate/export-certificate {".id": "*1", "file-name": "lab-ca"}`) and save the `contents` of
+`/rest/file?name=lab-ca.crt`. If the `sharpwire` password is lost, `admin` (spikes/routeros/bootstrap.sh) can set it.
+
 Re-capture after a render change, rather than editing the JSON by hand. The apply here is a lab shortcut (PUT and
 PATCH in render order), not sharpwire's apply.
 """
@@ -32,13 +36,23 @@ PATCH in render order), not sharpwire's apply.
 import json
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).parent
-# The CHR has virtio NICs: ether1 is the lab's mgmt, ether2 and ether3 stand in for the core's two SFP+ ports.
-PORTS = {"sfp-sfpplus1": "ether2", "sfp-sfpplus2": "ether3"}
+# The CHR has virtio NICs: ether1 is the lab's mgmt, ether2 and ether3 stand in for the core's bond ports, and ether4
+# for its direct link to the other core (EXTRA_NIC adds ether3 and ether4).
+SETTLE_SECONDS = 5
+PORTS = {"sfp-sfpplus1": "ether2", "sfp-sfpplus2": "ether3", "sfp-sfpplus4": "ether4"}
 LAB_HOST = "192.168.88.1"
+
+
+def is_sharpwires(comment: str) -> bool:
+    """app.drivers.routeros.resources.owned, for any row or rule. Copied, because this file runs in the lab
+    container without the app; tests/drivers/test_routeros_capture.py checks they agree.
+    """
+    return comment == "sharpwire" or comment.endswith(" [sharpwire]") or comment.startswith("sharpwire:")
 
 
 def _swap(value: Any, mapping: dict[str, str]) -> Any:
@@ -87,7 +101,7 @@ def apply(resources_file: str, out_file: str) -> None:
 
     for path in reversed(spec["menus"]):
         for row in c.get(f"/{path}").json():
-            if row.get("comment", "").startswith("sharpwire") and row.get("dynamic") != "true":
+            if is_sharpwires(row.get("comment", "")) and row.get("dynamic") != "true":
                 check(c.delete(f"/{path}/{row['.id']}"))
     for r in spec["resources"]:
         fields = r["fields"]
@@ -100,6 +114,8 @@ def apply(resources_file: str, out_file: str) -> None:
         else:
             check(c.post(f"/{r['path']}/set", json=fields))
     version = c.get("/system/resource").json()["version"]
+    # A VRRP interface reads invalid for a moment after it and its addresses are added: let it settle first.
+    time.sleep(SETTLE_SECONDS)
     live = {path: c.get(f"/{path}").json() for path in spec["menus"]}
     Path(out_file).write_text(json.dumps({"version": version, "live": live}, indent=1))
 

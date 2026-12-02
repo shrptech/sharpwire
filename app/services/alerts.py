@@ -10,6 +10,10 @@ Topics used:
 - `target:<name>:drift`, keyed by plan hash: the target differs from NetBox;
 - `target:<name>:read`: the target couldn't be read or planned;
 - `target:<name>:overdue`: no successful reconcile for a while;
+- `target:<name>:apply`, keyed by run: an apply rolled back, failed to roll back or was interrupted (critical),
+  withdrawn when the run is settled or a later run is kept;
+- `target:<name>:apply-refused`: an apply was refused, before or after its run started;
+- `fabric:<check>`, keyed by message: a check against live state fails;
 - `netbox:read`: the intent couldn't be built.
 """
 
@@ -83,6 +87,14 @@ async def withdraw(session: AsyncSession, topic_prefix: str) -> int:
         .values(resolved_at=datetime.now(UTC))
     )
     return int(getattr(result, "rowcount", 0) or 0)
+
+
+async def acknowledge(session: AsyncSession, alert: Alert, actor: str) -> Alert:
+    """A person saw it. It stays open until its condition clears; a repeat keeps the acknowledgement."""
+    if alert.acknowledged_at is None:
+        alert.acknowledged_by, alert.acknowledged_at = actor, datetime.now(UTC)
+        await session.flush()
+    return alert
 
 
 async def open_alerts(session: AsyncSession, topic_prefix: str = "") -> list[Alert]:

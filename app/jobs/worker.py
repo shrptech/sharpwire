@@ -2,9 +2,10 @@
 
     uv run python -m app.jobs.worker
 
-Every tick it fails jobs whose worker died, queues a reconcile once one is due, and raises "reconcile overdue" for
-targets nothing has planned in a while. Any number of workers can run: the queue's unique index makes a second
-reconcile join the queued one, and SKIP LOCKED keeps them off one another's jobs.
+Every tick it fails jobs whose worker died, queues a reconcile once one is due, raises "reconcile overdue" for
+targets nothing has planned in a while, and marks apply runs a dead worker left behind as interrupted. Any number of
+workers can run: the queue's unique index makes a second reconcile join the queued one, and SKIP LOCKED keeps them
+off one another's jobs.
 """
 
 import asyncio
@@ -17,10 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings, get_settings
 from app.database import get_session_factory
+from app.jobs import apply as apply_job
 from app.jobs import queue
 from app.jobs import reconcile as reconcile_job
 from app.models.job import Job
-from app.services import alerts, targets
+from app.services import alerts, sessions, targets
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +42,8 @@ async def tick(session_factory: async_sessionmaker[AsyncSession], settings: Sett
         assert now is not None
         interval = timedelta(seconds=settings.reconcile_interval_seconds)
         await queue.expire_leases(session)
+        # Expired sessions and logins that never came back from Kanidm.
+        await sessions.clean_up(session)
         last = await queue.last_created(session, "reconcile")
         if last is None or last <= now - interval:
             await queue.enqueue(session, "reconcile")
@@ -88,9 +92,14 @@ async def run_one(
     keeper = asyncio.create_task(_keep_lease(session_factory, job.id, settings.job_lease_seconds))
     error: str | None = None
     try:
-        counts = await reconcile_job.run(session_factory, source)
-        logger.info("reconcile %s: %s", job.id, counts)
-    except reconcile_job.ReconcileFailed as exc:
+        if job.kind == "apply":
+            assert job.target_id is not None
+            run = await apply_job.run(session_factory, source, job.target_id, plan_id=job.plan_id)
+            logger.info("apply %s: %s", job.id, run.status)
+        else:
+            counts = await reconcile_job.run(session_factory, source)
+            logger.info("reconcile %s: %s", job.id, counts)
+    except (reconcile_job.ReconcileFailed, apply_job.ApplyRefused) as exc:
         error = exc.detail
     except asyncio.CancelledError:
         # The worker is stopping (a deploy): record it now, rather than leave it running until its lease runs out.
@@ -118,6 +127,12 @@ async def main() -> None:
                 await tick(session_factory, settings)
             except Exception:
                 logger.exception("Scheduler tick failed")
+            try:
+                # Runs left applying by a worker that died (docs/05-apply-and-rollout.md#crash-recovery).
+                if recovered := await apply_job.recover(session_factory, source):
+                    logger.warning("Recovered %d interrupted apply runs", recovered)
+            except Exception:
+                logger.exception("Recovering interrupted applies failed")
             next_tick = loop.time() + TICK_SECONDS
         try:
             ran = await run_one(session_factory, settings, source)
