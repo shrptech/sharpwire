@@ -1,7 +1,9 @@
 """Dependencies two or more route modules share."""
 
 import hmac
+import uuid
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import Depends
@@ -22,6 +24,25 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 _bearer = HTTPBearer(auto_error=False)
+
+
+@dataclass(frozen=True)
+class Person:
+    """A person logged in through Kanidm, in the `sharpwire` group (docs/07-security-and-observability.md#users)."""
+
+    name: str
+    session_id: uuid.UUID | None = None
+
+
+async def require_person() -> Person:
+    """Every change needs a person; the API token never approves or applies anything.
+
+    Login is step 5d. Until it exists nobody is logged in, so every change is refused.
+    """
+    raise AppHTTPException(401, "Log in to sharpwire first.", error_code="login_required")
+
+
+PersonDep = Annotated[Person, Depends(require_person)]
 
 
 async def require_token(

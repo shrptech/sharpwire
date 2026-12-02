@@ -14,7 +14,7 @@ Both are the same job (`app/jobs/reconcile.py`), run by the worker (`app/jobs/wo
 
 ## Approvals
 
-A person approves every plan in the minimal web UI: plan list, diff, [warnings](02-intent-model.md#plan-warnings), then approve or reject, and apply. Anyone in the Kanidm group `sharpwire` can do all of it ([Security](07-security-and-observability.md#users)).
+A person approves every plan in the minimal web UI: plan list, diff, [warnings](02-intent-model.md#plan-warnings), then approve or reject, and apply. The UI calls the same API (`POST /api/plans/{id}/approve`, `/reject`, `/apply`); each is in the [audit log](07-security-and-observability.md#audit-log). A rejected plan isn't raised again while the device and NetBox stay as they were. Anyone in the Kanidm group `sharpwire` can do all of it ([Security](07-security-and-observability.md#users)).
 
 ## sharpstack
 

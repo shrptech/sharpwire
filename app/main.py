@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from app.api import alerts, health, hooks, plans, targets
+from app.api import alerts, audit, health, hooks, plans, runs, targets
 from app.errors import register_error_handlers
 
 
@@ -9,7 +9,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="sharpwire", docs_url=None, redoc_url=None, openapi_url=None)
     register_error_handlers(app)
     app.include_router(health.router)
-    for module in (targets, plans, alerts, hooks):
+    for module in (targets, plans, runs, alerts, audit, hooks):
         app.include_router(module.router)
     return app
 

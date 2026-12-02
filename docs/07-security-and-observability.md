@@ -20,7 +20,7 @@ The sharpwire account on a target logs in only from the controller's address (th
 
 ## Alerts
 
-v1 stores alerts in an `alerts` table and shows them in the UI. Until the UI arrives in step 5, the read-only JSON API serves them (`GET /api/alerts`, with plans and targets), behind a bearer token (`API_TOKEN`, at least 16 characters, like the webhook's `NETBOX_WEBHOOK_SECRET`). The API serves no schema or docs pages without the token, so none at all. Each alert has:
+v1 stores alerts in an `alerts` table and shows them in the UI. The JSON API serves them too (`GET /api/alerts`, with targets, plans, runs and the audit log), read only, behind a bearer token (`API_TOKEN`, at least 16 characters, like the webhook's `NETBOX_WEBHOOK_SECRET`). The API serves no schema or docs pages without the token, so none at all. Each alert has:
 - a severity, target, related plan or run, and message;
 - a dedup key and topic, following sharpstack's outbox pattern, so a repeat updates the open alert;
 - automatic resolution once the condition clears;
@@ -38,4 +38,6 @@ v1 stores alerts in an `alerts` table and shows them in the UI. Until the UI arr
 
 ## Audit log
 
-The audit log mirrors sharpstack's `audit_logs`: rows written at the API layer with IP, user agent and session, with secrets redacted. It records every plan, approval, apply and rollback, with pre- and post-apply snapshots.
+The audit log mirrors sharpstack's `audit_logs`, without tenants: rows written at the API layer with the person's Kanidm name, IP (`X-Real-IP` from the proxy in front), user agent and session. It records every approval, rejection and apply request, with the plan as it was shown (diff, hash, warnings). What an apply did, with its log, the export taken before it, the rows it removed and health before and after, is in its run (`GET /api/runs`). Entries are never changed or deleted.
+
+**Changes need a person.** The API token only reads. Approving, rejecting and applying (`POST /api/plans/{id}/approve`, `/reject`, `/apply`) need a person logged in through Kanidm, and are refused with `login_required` otherwise.

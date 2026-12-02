@@ -1,0 +1,174 @@
+"""Approve, reject and apply through the API, with the audit log (docs/06-drift-and-approvals.md#approvals)."""
+
+import copy
+from collections.abc import AsyncIterator
+
+import httpx
+import pytest
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.api._deps import Person, get_session, require_person
+from app.jobs import reconcile
+from app.main import create_app
+from app.models.job import Job
+from app.models.plan import Plan
+from app.models.run import Run
+from tests.api.test_api import CAPTURE, TOKEN
+from tests.jobs.test_reconcile import Devices, sources
+
+ADA = Person(name="ada", session_id=None)
+
+
+@pytest.fixture
+async def person_api(session_factory: async_sessionmaker[AsyncSession]) -> AsyncIterator[httpx.AsyncClient]:
+    """The API with ada logged in."""
+    app = create_app()
+
+    async def session() -> AsyncIterator[AsyncSession]:
+        async with session_factory() as s:
+            yield s
+
+    async def ada() -> Person:
+        return ADA
+
+    app.dependency_overrides[get_session] = session
+    app.dependency_overrides[require_person] = ada
+    headers = {"User-Agent": "test-browser", "X-Real-IP": "192.0.2.7"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers) as c:
+        yield c
+
+
+async def drift(session_factory: async_sessionmaker[AsyncSession], devices: Devices | None = None) -> str:
+    devices = devices or Devices()
+    devices.live["core-a"] = copy.deepcopy(CAPTURE["live"])
+    await reconcile.run(session_factory, sources(devices))
+    async with session_factory() as s:
+        plan = await s.scalar(select(Plan).where(Plan.status == "open"))
+    assert plan is not None
+    return str(plan.id)
+
+
+async def test_changes_need_a_person_and_never_take_the_token(
+    api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    plan_id = await drift(session_factory)
+    for action in ("approve", "reject", "apply"):
+        response = await api.post(f"/api/plans/{plan_id}/{action}", headers=TOKEN)
+        assert response.status_code == 401
+        assert response.json() == {"detail": "Log in to sharpwire first.", "error_code": "login_required"}
+
+
+async def test_approve_then_apply_queues_the_job_and_is_audited(
+    person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    plan_id = await drift(session_factory)
+
+    approved = await person_api.post(f"/api/plans/{plan_id}/approve")
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved" and approved.json()["decided_by"] == "ada"
+
+    applied = await person_api.post(f"/api/plans/{plan_id}/apply")
+    assert applied.status_code == 202 and applied.json()["apply_requested_by"] == "ada"
+    async with session_factory() as s:
+        kinds = list(await s.scalars(select(Job.kind).where(Job.status == "queued")))
+    assert "apply" in kinds
+
+    audit = (await person_api.get("/api/audit", headers=TOKEN)).json()
+    assert [(e["action"], e["actor"]) for e in audit["items"]] == [("apply", "ada"), ("approve", "ada")]
+    entry = audit["items"][1]
+    assert entry["resource_type"] == "plan" and entry["resource_id"] == plan_id
+    assert entry["ip_address"] == "192.0.2.7" and entry["user_agent"] == "test-browser"
+    assert "l2mtu" in entry["metadata"]["diff"]
+
+
+async def test_apply_needs_an_approved_plan_and_approval_an_open_one(
+    person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    plan_id = await drift(session_factory)
+    response = await person_api.post(f"/api/plans/{plan_id}/apply")
+    assert response.status_code == 409 and response.json()["error_code"] == "plan_not_approved"
+    await person_api.post(f"/api/plans/{plan_id}/approve")
+    again = await person_api.post(f"/api/plans/{plan_id}/approve")
+    assert again.status_code == 409 and again.json() == {
+        "detail": "Only an open plan can be approved; this one is approved.",
+        "error_code": "plan_not_open",
+    }
+    # A refused change leaves no audit entry of its own.
+    audit = (await person_api.get("/api/audit", headers=TOKEN)).json()
+    assert [e["action"] for e in audit["items"]] == ["approve"]
+
+
+async def test_a_plan_breaking_a_hard_guard_cant_be_approved(
+    person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    plan_id = await drift(session_factory)
+    async with session_factory.begin() as s:
+        await s.execute(update(Plan).values(guard_violations=["core-a: the plan changes the mgmt interface vlan10."]))
+    response = await person_api.post(f"/api/plans/{plan_id}/approve")
+    assert response.status_code == 409 and response.json()["error_code"] == "plan_breaks_guard"
+
+
+async def test_a_rejected_plan_isnt_raised_again(
+    person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    devices = Devices()
+    plan_id = await drift(session_factory, devices)
+    rejected = await person_api.post(f"/api/plans/{plan_id}/reject")
+    assert rejected.json()["status"] == "rejected"
+
+    await reconcile.run(session_factory, sources(devices))
+
+    async with session_factory() as s:
+        statuses = list(await s.scalars(select(Plan.status)))
+    assert statuses == ["rejected"]
+    alerts = (await person_api.get("/api/alerts", headers=TOKEN)).json()
+    assert [a["topic"] for a in alerts["items"]] == []
+
+    # Something else changes: that's a new plan, raised as usual.
+    devices.live["core-a"]["interface/vrrp"][0]["priority"] = "150"
+    await reconcile.run(session_factory, sources(devices))
+    async with session_factory() as s:
+        assert await s.scalar(select(Plan).where(Plan.status == "open")) is not None
+
+
+async def test_an_approved_plan_survives_a_reconcile_that_finds_it_again(
+    person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    devices = Devices()
+    plan_id = await drift(session_factory, devices)
+    await person_api.post(f"/api/plans/{plan_id}/approve")
+    await reconcile.run(session_factory, sources(devices))
+    plan = (await person_api.get(f"/api/plans/{plan_id}", headers=TOKEN)).json()
+    assert plan["status"] == "approved"
+    targets = (await person_api.get("/api/targets", headers=TOKEN)).json()
+    assert next(t for t in targets if t["name"] == "core-a")["open_plan_id"] == plan_id
+
+    # The device changes again: a different plan supersedes it, and the approval is void.
+    devices.live["core-a"]["interface/vrrp"][0]["priority"] = "150"
+    await reconcile.run(session_factory, sources(devices))
+    assert (await person_api.get(f"/api/plans/{plan_id}", headers=TOKEN)).json()["status"] == "superseded"
+
+
+async def test_runs_are_listed_with_their_export_apart(
+    person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    plan_id = await drift(session_factory)
+    async with session_factory.begin() as s:
+        plan = await s.get(Plan, plan_id)
+        assert plan is not None
+        run = Run(
+            target_id=plan.target_id,
+            plan_id=plan.id,
+            status="kept",
+            export="# export",
+            requested_by="ada",
+            log=["kept"],
+        )
+        s.add(run)
+    runs = (await person_api.get("/api/runs", params={"plan_id": plan_id}, headers=TOKEN)).json()
+    assert runs["total"] == 1 and runs["items"][0]["requested_by"] == "ada" and "export" not in runs["items"][0]
+    export = (await person_api.get(f"/api/runs/{run.id}/export", headers=TOKEN)).json()
+    assert export["export"] == "# export"
+    missing = await person_api.get("/api/runs/00000000-0000-0000-0000-000000000000", headers=TOKEN)
+    assert missing.status_code == 404 and missing.json()["error_code"] == "run_not_found"

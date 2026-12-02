@@ -123,6 +123,10 @@ class PlanResponse(BaseModel):
     created_at: datetime
     last_seen_at: datetime
     superseded_at: datetime | None
+    decided_by: str | None
+    decided_at: datetime | None
+    apply_requested_by: str | None
+    apply_requested_at: datetime | None
 
 
 class PlanPage(BaseModel):

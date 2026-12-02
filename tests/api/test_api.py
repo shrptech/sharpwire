@@ -4,7 +4,6 @@ import copy
 import hashlib
 import hmac
 import json
-from collections.abc import AsyncIterator
 from pathlib import Path
 
 import httpx
@@ -12,28 +11,13 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api._deps import get_session
 from app.config import get_settings
 from app.jobs import reconcile
-from app.main import create_app
 from app.models.job import Job
 from tests.jobs.test_reconcile import Devices, sources
 
 CAPTURE = json.loads((Path(__file__).parent.parent / "fixtures" / "routeros" / "core-a.live.json").read_text())
 TOKEN = {"Authorization": f"Bearer {get_settings().api_token}"}
-
-
-@pytest.fixture
-async def api(session_factory: async_sessionmaker[AsyncSession]) -> AsyncIterator[httpx.AsyncClient]:
-    app = create_app()
-
-    async def session() -> AsyncIterator[AsyncSession]:
-        async with session_factory() as s:
-            yield s
-
-    app.dependency_overrides[get_session] = session
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        yield client
 
 
 @pytest.fixture

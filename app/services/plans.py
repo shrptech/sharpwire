@@ -33,7 +33,8 @@ async def record(session: AsyncSession, target: Target, draft: PlanDraft, netbox
     """Store `draft` as the target's open plan, and return it; an empty draft closes the open plan and returns None.
 
     A draft equal to the current plan (by hash) keeps that plan, so the same drift seen every 5 minutes is one plan,
-    and an approved plan stays approved. A different draft supersedes it: an approval is for exactly one plan.
+    and an approved plan stays approved. A different draft supersedes it: an approval is for exactly one plan. A
+    draft equal to a rejected plan returns that plan, and nothing new is stored.
     """
     # Serialise per target: two reconciles at once must not both supersede and both insert.
     await session.execute(
@@ -51,6 +52,12 @@ async def record(session: AsyncSession, target: Target, draft: PlanDraft, netbox
         await session.flush()
     if draft.empty:
         return None
+    # A plan a person rejected isn't raised again while it's the same plan.
+    rejected = await session.scalar(
+        select(Plan).where(Plan.target_id == target.id, Plan.hash == digest, Plan.status == "rejected").limit(1)
+    )
+    if rejected is not None:
+        return rejected
     plan = Plan(
         target_id=target.id,
         hash=digest,

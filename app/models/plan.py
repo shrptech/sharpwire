@@ -49,3 +49,9 @@ class Plan(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Who approved or rejected it, and when (a person logged in through Kanidm).
+    decided_by: Mapped[str | None] = mapped_column(String)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Who asked for the approved plan to be applied: the run records it.
+    apply_requested_by: Mapped[str | None] = mapped_column(String)
+    apply_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

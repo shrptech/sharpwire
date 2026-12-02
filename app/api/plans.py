@@ -1,19 +1,24 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
 
-from app.api._deps import Session, require_token
+from app.api._audit import client
+from app.api._deps import PersonDep, Session, require_token
 from app.enums import PlanStatus
 from app.errors import AppHTTPException
+from app.jobs import queue
 from app.models.plan import Plan
 from app.schemas.plan import PlanPage, PlanResponse
+from app.services import approvals, audit
 
-router = APIRouter(prefix="/api/plans", tags=["plans"], dependencies=[Depends(require_token)])
+# Reading needs the API token; every change needs a person (PersonDep), and never takes the token.
+router = APIRouter(prefix="/api/plans", tags=["plans"])
+TOKEN = [Depends(require_token)]
 
 
-@router.get("")
+@router.get("", dependencies=TOKEN)
 async def list_plans(
     session: Session,
     target_id: uuid.UUID | None = None,
@@ -32,9 +37,55 @@ async def list_plans(
     return PlanPage(items=[PlanResponse.model_validate(p) for p in rows], total=int(total or 0))
 
 
-@router.get("/{plan_id}")
+@router.get("/{plan_id}", dependencies=TOKEN)
 async def get_plan(session: Session, plan_id: uuid.UUID) -> PlanResponse:
     plan = await session.get(Plan, plan_id)
     if plan is None:
         raise AppHTTPException(404, "There's no plan with that ID.", error_code="plan_not_found")
     return PlanResponse.model_validate(plan)
+
+
+async def _plan(session: Session, plan_id: uuid.UUID) -> Plan:
+    plan = await session.get(Plan, plan_id)
+    if plan is None:
+        raise AppHTTPException(404, "There's no plan with that ID.", error_code="plan_not_found")
+    return plan
+
+
+async def _decide(
+    session: Session, request: Request, person: PersonDep, plan_id: uuid.UUID, action: str
+) -> PlanResponse:
+    """Approve, reject or apply, and the audit entry with it, in one transaction."""
+    plan = await _plan(session, plan_id)
+    try:
+        if action == "approve":
+            await approvals.approve(session, plan, person.name)
+        elif action == "reject":
+            await approvals.reject(session, plan, person.name)
+        else:
+            await approvals.request_apply(session, plan, person.name)
+            await queue.enqueue(session, "apply", target_id=plan.target_id)
+    except approvals.ApprovalError as exc:
+        await session.rollback()
+        raise AppHTTPException(409, exc.detail, error_code=exc.error_code) from exc
+    await audit.record(session, client(request, person), action, "plan", plan.id, audit.plan_snapshot(plan))
+    await session.commit()
+    return PlanResponse.model_validate(plan)
+
+
+@router.post("/{plan_id}/approve")
+async def approve_plan(session: Session, request: Request, person: PersonDep, plan_id: uuid.UUID) -> PlanResponse:
+    """Approve an open plan, after reading its diff and warnings. A plan breaking a hard guard can't be approved."""
+    return await _decide(session, request, person, plan_id, "approve")
+
+
+@router.post("/{plan_id}/reject")
+async def reject_plan(session: Session, request: Request, person: PersonDep, plan_id: uuid.UUID) -> PlanResponse:
+    """Reject a plan. The same plan isn't raised again while the device and NetBox stay as they are."""
+    return await _decide(session, request, person, plan_id, "reject")
+
+
+@router.post("/{plan_id}/apply", status_code=202)
+async def apply_plan(session: Session, request: Request, person: PersonDep, plan_id: uuid.UUID) -> PlanResponse:
+    """Queue the apply of an approved plan. The run shows under /api/runs."""
+    return await _decide(session, request, person, plan_id, "apply")

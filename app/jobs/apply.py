@@ -158,7 +158,7 @@ async def _apply(
             problem = await _pair_problem(session, lock, target)
         if problem is not None:
             return await _refuse_run(session, target, plan, problem)
-        run = Run(target_id=target.id, plan_id=plan.id, status="applying")
+        run = Run(target_id=target.id, plan_id=plan.id, status="applying", requested_by=plan.apply_requested_by)
         session.add(run)
         await session.flush()
         run_id, plan_id, name = run.id, plan.id, target.name

@@ -113,7 +113,8 @@ def _topic(target: Target, what: str) -> str:
 
 async def _drift(session: AsyncSession, target: Target, draft: PlanDraft, change_id: int | None) -> None:
     plan = await plans.record(session, target, draft, change_id)
-    if plan is None:
+    if plan is None or plan.status == "rejected":
+        # In sync, or drift a person rejected: nothing to raise.
         await alerts.withdraw(session, _topic(target, "drift"))
         return
     count = len(plan.ops)
