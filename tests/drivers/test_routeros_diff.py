@@ -11,7 +11,7 @@ from app.drivers.routeros.fields import FIELDS, Field, normalise
 from app.drivers.routeros.plan import CORE_MENUS, LEAF_MENUS, fingerprint, plan_core, plan_leaf
 from app.drivers.routeros.render import render_core, render_leaf
 from app.drivers.routeros.resources import comment_text, marked, owned
-from app.intent.models import Network
+from app.intent.models import Leaf, Network
 from app.schemas.plan import PlanDraft
 from tests.drivers.routeros_device import device_view, link, row
 from tests.fixtures.example_network import CORES, FABRIC, LEAFS, NODES, example_network, node
@@ -484,11 +484,12 @@ def test_a_comment_is_one_line_and_gives_its_text_back() -> None:
 
 def test_adopting_a_row_keeps_a_comment_netbox_has() -> None:
     live = leaf_live()
-    row(live, "interface/bonding", name="bond-pve1")["comment"] = "pve1"
+    # Spacing doesn't count as a different comment.
+    row(live, "interface/bonding", name="bond-pve1")["comment"] = " pve1-bond0 "
 
     draft = plan_leaf(NETWORK, LEAF_A, live)
 
-    assert [op.fields for op in draft.ops] == [{"comment": "pve1 [sharpwire]"}]
+    assert [op.fields for op in draft.ops] == [{"comment": "pve1-bond0 [sharpwire]"}]
     assert draft.warnings == () and draft.guard_violations == ()
     assert_converges(draft, NETWORK, live, leaf=True)
 
@@ -514,23 +515,44 @@ def test_a_port_comment_comes_from_the_cabling_and_rolls_back() -> None:
             port["comment"] = before
         draft = plan_leaf(NETWORK, LEAF_A, live)
         assert [op.fields for op in draft.ops] == [{"comment": "pve1-eno1"}]
-        assert draft.guard_violations == ()
+        # sharpwire's own text from an older cable isn't a hand-written comment.
+        assert draft.warnings == () and draft.guard_violations == ()
         assert_converges(draft, NETWORK, live, leaf=True)
 
 
-def test_a_port_without_a_known_far_end_keeps_its_comment() -> None:
+def _leaf_a_ports(**update: str) -> Leaf:
     bonds = tuple(
-        bond.model_copy(update={"members": tuple(p.model_copy(update={"far_end": ""}) for p in bond.members)})
+        bond.model_copy(update={"members": tuple(p.model_copy(update=update) for p in bond.members)})
         for bond in LEAF_A.bonds
     )
-    leaf = LEAF_A.model_copy(update={"bonds": bonds})
+    return LEAF_A.model_copy(update={"bonds": bonds})
+
+
+def test_a_port_without_a_cable_gets_its_description_or_nothing() -> None:
     live = leaf_live()
+    row(live, "interface/ethernet", name="sfp-sfpplus1")["comment"] = "pve1-eno1"
+
+    uncabled = _leaf_a_ports(far_device="", far_port="")
+    network = NETWORK.model_copy(update={"leafs": (uncabled, *NETWORK.leafs[1:])})
+    draft = plan_leaf(network, uncabled, live)
+    # The cable is gone from NetBox, so its old far end is cleared, and put back on rollback.
+    sfp1 = {"name": "sfp-sfpplus1"}
+    assert [op.fields for op in draft.ops if op.key == sfp1] == [{"comment": ""}]
+    assert [op.fields for op in draft.inverse_ops if op.key == sfp1] == [{"comment": "pve1-eno1"}]
+    assert draft.warnings == ()
+    assert_converges(draft, network, live, leaf=True)
+
+    described = plan_leaf(NETWORK, _leaf_a_ports(far_device="", far_port="", description="spare"), live)
+    assert [op.fields for op in described.ops if op.key == sfp1] == [{"comment": "spare"}]
+
+
+def test_a_port_comment_doesnt_change_the_fingerprint() -> None:
+    live = leaf_live()
+    before = fingerprint(live, LEAF_MENUS)
     row(live, "interface/ethernet", name="sfp-sfpplus1")["comment"] = "by hand"
-    # A set of another field, and its inverse, leave the comment alone too.
-    row(live, "interface/ethernet", name="sfp-sfpplus1")["mtu"] = "1500"
-    draft = plan_leaf(NETWORK, leaf, live)
-    assert [op.fields for op in draft.ops] == [{"mtu": "9216"}]
-    assert [op.fields for op in draft.inverse_ops] == [{"mtu": "1500"}]
+    assert fingerprint(live, LEAF_MENUS) == before
+    row(live, "interface/bonding", name="bond-pve1")["comment"] = "by hand"
+    assert fingerprint(live, LEAF_MENUS) != before
 
 
 def test_a_row_marked_with_text_is_removed_once_its_not_rendered() -> None:
@@ -631,3 +653,14 @@ def test_the_plan_doesnt_change_the_live_state_it_reads() -> None:
     snapshot = copy.deepcopy(live)
     plan_core(without_pve3(), CORE_A, live)
     assert live == snapshot
+
+
+def test_setting_mlag_on_a_plain_bridge_rolls_back_to_none() -> None:
+    live = leaf_live()
+    row(live, "interface/bridge", name="bridge")["mlag-peer-port"] = "none"
+
+    draft = plan_leaf(NETWORK, LEAF_A, live)
+
+    assert [op.fields for op in draft.ops] == [{"mlag-peer-port": "peer-link"}]
+    assert [op.fields for op in draft.inverse_ops] == [{"mlag-peer-port": "none"}]
+    assert_converges(draft, NETWORK, live, leaf=True)

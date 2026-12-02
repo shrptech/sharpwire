@@ -2,7 +2,7 @@
  "live": {
   "interface/bonding": [
    {
-    ".id": "*8",
+    ".id": "*C",
     "arp": "enabled",
     "arp-interval": "100ms",
     "arp-ip-targets": "",
@@ -57,6 +57,7 @@
     "arp-timeout": "auto",
     "auto-negotiation": "true",
     "bandwidth": "unlimited/unlimited",
+    "comment": "leaf-a-sfp-sfpplus13",
     "default-name": "sfp-sfpplus1",
     "disable-running-check": "false",
     "disabled": "false",
@@ -79,6 +80,7 @@
     "arp-timeout": "auto",
     "auto-negotiation": "true",
     "bandwidth": "unlimited/unlimited",
+    "comment": "leaf-b-sfp-sfpplus13",
     "default-name": "sfp-sfpplus2",
     "disable-running-check": "false",
     "disabled": "false",
@@ -96,7 +98,7 @@
   ],
   "interface/vlan": [
    {
-    ".id": "*9",
+    ".id": "*D",
     "arp": "enabled",
     "arp-accept": "false",
     "arp-timeout": "auto",
@@ -119,7 +121,7 @@
    },
    {
     ".about": "MTU > L2MTU",
-    ".id": "*A",
+    ".id": "*E",
     "arp": "enabled",
     "arp-accept": "false",
     "arp-timeout": "auto",
@@ -142,7 +144,7 @@
    },
    {
     ".about": "MTU > L2MTU",
-    ".id": "*B",
+    ".id": "*F",
     "arp": "enabled",
     "arp-accept": "false",
     "arp-timeout": "auto",
@@ -178,7 +180,7 @@
     "vrf": "main"
    },
    {
-    ".id": "*3",
+    ".id": "*4",
     "actual-interface": "vlan300",
     "address": "10.250.0.1/24",
     "comment": "sharpwire",
@@ -193,7 +195,7 @@
   ],
   "ipv6/address": [
    {
-    ".id": "*1",
+    ".id": "*11",
     "actual-interface": "lo",
     "address": "::1/128",
     "advertise": "false",
@@ -210,7 +212,7 @@
     "vrf": "main"
    },
    {
-    ".id": "*2",
+    ".id": "*13",
     "actual-interface": "ether1",
     "address": "fe80::5054:ff:fe00:101/64",
     "advertise": "false",
@@ -228,7 +230,7 @@
     "vrf": "main"
    },
    {
-    ".id": "*E",
+    ".id": "*1E",
     "actual-interface": "vlan10",
     "address": "2001:db8:100::2/64",
     "advertise": "false",
@@ -249,7 +251,7 @@
     "vrf": "main"
    },
    {
-    ".id": "*F",
+    ".id": "*1F",
     "actual-interface": "vlan101",
     "address": "2001:db8:101::1/64",
     "advertise": "false",
@@ -270,7 +272,7 @@
     "vrf": "main"
    },
    {
-    ".id": "*10",
+    ".id": "*20",
     "actual-interface": "vlan300",
     "address": "2001:db8:250::1/64",
     "advertise": "false",
@@ -293,7 +295,7 @@
   ],
   "routing/bfd/configuration": [
    {
-    ".id": "*3",
+    ".id": "*4",
     "comment": "sharpwire",
     "inactive": "false",
     "interfaces": "vlan101,vlan300",
@@ -304,7 +306,7 @@
   ],
   "routing/bgp/connection": [
    {
-    ".id": "*3",
+    ".id": "*8",
     "afi": "ipv6",
     "as": "4200000001",
     "comment": "sharpwire",
@@ -322,7 +324,7 @@
     "use-bfd": "true"
    },
    {
-    ".id": "*4",
+    ".id": "*9",
     "afi": "ipv6",
     "as": "4200000001",
     "comment": "sharpwire",
@@ -340,7 +342,7 @@
     "use-bfd": "true"
    },
    {
-    ".id": "*5",
+    ".id": "*A",
     "afi": "ipv6",
     "as": "4200000001",
     "comment": "sharpwire",
@@ -358,7 +360,7 @@
     "use-bfd": "true"
    },
    {
-    ".id": "*6",
+    ".id": "*B",
     "afi": "ip",
     "as": "4200000001",
     "comment": "sharpwire",
@@ -376,7 +378,7 @@
     "use-bfd": "true"
    },
    {
-    ".id": "*7",
+    ".id": "*C",
     "afi": "ipv6",
     "as": "4200000001",
     "comment": "sharpwire",
@@ -396,7 +398,7 @@
   ],
   "routing/bgp/instance": [
    {
-    ".id": "*2",
+    ".id": "*3",
     "as": "4200000001",
     "comment": "sharpwire",
     "inactive": "false",
@@ -406,103 +408,103 @@
   ],
   "routing/filter/rule": [
    {
-    ".id": "*3",
-    ".nextid": "*4",
+    ".id": "*10",
+    ".nextid": "*11",
     "chain": "ul-in-pve1",
     "comment": "sharpwire:ul-in-pve1:accept-loopback",
     "inactive": "false",
     "rule": "if (dst == 2001:db8:ffff::11/128) { accept }"
    },
    {
-    ".id": "*4",
-    ".nextid": "*5",
+    ".id": "*11",
+    ".nextid": "*12",
     "chain": "ul-in-pve1",
     "comment": "sharpwire:ul-in-pve1:reject",
     "inactive": "false",
     "rule": "reject"
    },
    {
-    ".id": "*5",
-    ".nextid": "*6",
+    ".id": "*12",
+    ".nextid": "*13",
     "chain": "ul-in-pve2",
     "comment": "sharpwire:ul-in-pve2:accept-loopback",
     "inactive": "false",
     "rule": "if (dst == 2001:db8:ffff::12/128) { accept }"
    },
    {
-    ".id": "*6",
-    ".nextid": "*7",
+    ".id": "*13",
+    ".nextid": "*14",
     "chain": "ul-in-pve2",
     "comment": "sharpwire:ul-in-pve2:reject",
     "inactive": "false",
     "rule": "reject"
    },
    {
-    ".id": "*7",
-    ".nextid": "*8",
+    ".id": "*14",
+    ".nextid": "*15",
     "chain": "ul-in-pve3",
     "comment": "sharpwire:ul-in-pve3:accept-loopback",
     "inactive": "false",
     "rule": "if (dst == 2001:db8:ffff::13/128) { accept }"
    },
    {
-    ".id": "*8",
-    ".nextid": "*9",
+    ".id": "*15",
+    ".nextid": "*16",
     "chain": "ul-in-pve3",
     "comment": "sharpwire:ul-in-pve3:reject",
     "inactive": "false",
     "rule": "reject"
    },
    {
-    ".id": "*9",
-    ".nextid": "*A",
+    ".id": "*16",
+    ".nextid": "*17",
     "chain": "ul-out",
     "comment": "sharpwire:ul-out:accept-vteps",
     "inactive": "false",
     "rule": "if (dst in 2001:db8:ffff::/64 && dst-len == 128) { accept }"
    },
    {
-    ".id": "*A",
-    ".nextid": "*B",
+    ".id": "*17",
+    ".nextid": "*18",
     "chain": "ul-out",
     "comment": "sharpwire:ul-out:reject",
     "inactive": "false",
     "rule": "reject"
    },
    {
-    ".id": "*B",
-    ".nextid": "*C",
+    ".id": "*18",
+    ".nextid": "*19",
     "chain": "pub-in",
     "comment": "sharpwire:pub-in:accept-198.51.100.0/24",
     "inactive": "false",
     "rule": "if (dst in 198.51.100.0/24 && dst-len in 24-28) { accept }"
    },
    {
-    ".id": "*C",
-    ".nextid": "*D",
+    ".id": "*19",
+    ".nextid": "*1A",
     "chain": "pub-in",
     "comment": "sharpwire:pub-in:accept-2001:db8:70::/48",
     "inactive": "false",
     "rule": "if (dst in 2001:db8:70::/48 && dst-len in 48-64) { accept }"
    },
    {
-    ".id": "*D",
-    ".nextid": "*E",
+    ".id": "*1A",
+    ".nextid": "*1B",
     "chain": "pub-in",
     "comment": "sharpwire:pub-in:reject",
     "inactive": "false",
     "rule": "reject"
    },
    {
-    ".id": "*E",
-    ".nextid": "*F",
+    ".id": "*1B",
+    ".nextid": "*1C",
     "chain": "default-out",
     "comment": "sharpwire:default-out:accept-defaults",
     "inactive": "false",
     "rule": "if (dst == 0.0.0.0/0 || dst == ::/0) { accept }"
    },
    {
-    ".id": "*F",
+    ".id": "*1C",
     "chain": "default-out",
     "comment": "sharpwire:default-out:reject",
     "inactive": "false",

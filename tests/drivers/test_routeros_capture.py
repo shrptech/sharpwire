@@ -22,8 +22,10 @@ from app.drivers.routeros.client import (
     version_supported,
 )
 from app.drivers.routeros.plan import CORE_MENUS, fingerprint, plan_core
+from app.drivers.routeros.resources import owned
 from tests.drivers.routeros_device import link
 from tests.fixtures.example_network import example_network
+from tests.fixtures.routeros.capture import is_sharpwires
 
 CAPTURE = json.loads((Path(__file__).parent.parent / "fixtures" / "routeros" / "core-a.live.json").read_text())
 NETWORK = example_network()
@@ -48,11 +50,10 @@ def test_the_capture_is_from_the_supported_version() -> None:
 def test_a_freshly_applied_core_differs_only_where_a_chr_cant_follow() -> None:
     draft = plan_core(NETWORK, CORE_A, live())
 
-    # Virtio NICs have no l2mtu (spikes/routeros/FINDINGS.md); real SFP+ ports do. The port comments are newer than
-    # the capture, and go from here when it's re-captured.
+    # Virtio NICs have no l2mtu (spikes/routeros/FINDINGS.md); real SFP+ ports do.
     assert draft.diff == (
-        "~ /interface/ethernet name=sfp-sfpplus1: l2mtu: (default) -> 9500, comment: (default) -> leaf-a-sfp-sfpplus13\n"
-        "~ /interface/ethernet name=sfp-sfpplus2: l2mtu: (default) -> 9500, comment: (default) -> leaf-b-sfp-sfpplus13\n"
+        "~ /interface/ethernet name=sfp-sfpplus1: l2mtu: (default) -> 9500\n"
+        "~ /interface/ethernet name=sfp-sfpplus2: l2mtu: (default) -> 9500\n"
     )
     # The lab's own mgmt address on ether1, which sharpwire didn't make.
     assert [(u.path, u.key) for u in draft.unmanaged] == [
@@ -228,3 +229,11 @@ async def test_unexpected_answers_are_read_errors(path: str, response: httpx.Res
     async with client(device(live(), fail={path: response})) as c:
         with pytest.raises(RouterOSError, match=message):
             await c.read(CORE_MENUS)
+
+
+@pytest.mark.parametrize(
+    "comment", ["sharpwire", "x [sharpwire]", "sharpwire:pub-in:reject", "sharpwire notes", "", "x[sharpwire]"]
+)
+def test_the_lab_capture_removes_exactly_sharpwires_rows(comment: str) -> None:
+    chain = comment.split(":")[1] if comment.startswith("sharpwire:") else None
+    assert is_sharpwires(comment) == owned(comment, chain)

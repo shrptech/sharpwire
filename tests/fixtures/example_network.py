@@ -33,8 +33,8 @@ def v6(address: str) -> IPv6Interface:
     return IPv6Interface(address)
 
 
-def sfp(n: int, far_end: str) -> Port:
-    return Port(name=f"sfp-sfpplus{n}", mtu=9216, l2mtu=9500, far_end=far_end)
+def sfp(n: int, far_device: str, far_port: str) -> Port:
+    return Port(name=f"sfp-sfpplus{n}", mtu=9216, l2mtu=9500, far_device=far_device, far_port=far_port)
 
 
 FABRIC = Fabric(
@@ -86,7 +86,7 @@ NODES = tuple(node(i) for i in (1, 2, 3))
 def core(name: str, asn: int, router_id: str, mgmt: str, underlay: tuple[int, str], pub4: str, pub6: str) -> Core:
     ul_vlan, ul_address = underlay
     leaf_port = 13 if name == "core-a" else 14
-    ports = (sfp(1, f"leaf-a-sfp-sfpplus{leaf_port}"), sfp(2, f"leaf-b-sfp-sfpplus{leaf_port}"))
+    ports = (sfp(1, "leaf-a", f"sfp-sfpplus{leaf_port}"), sfp(2, "leaf-b", f"sfp-sfpplus{leaf_port}"))
     return Core(
         name=name,
         managed=True,
@@ -117,13 +117,13 @@ def leaf_bonds(leaf: str) -> tuple[Lag, ...]:
     nic = 1 if leaf == "a" else 2
 
     def bond(name: str, peer: str, port: int, mlag_id: int, vlans: tuple[int, ...]) -> Lag:
-        # NetBox describes the node bonds only, so the goldens cover rows with and without a description.
+        # NetBox describes the node bonds only (`<device>-<bond>`), so the goldens cover rows with and without one.
         is_node = peer.startswith("pve")
-        text = peer if is_node else ""
-        far_end = f"{peer}-eno{nic}" if is_node else f"{peer}-sfp-sfpplus{nic}"
+        text = f"{peer}-bond0" if is_node else ""
+        far_port = f"eno{nic}" if is_node else f"sfp-sfpplus{nic}"
         return Lag(
             name=name,
-            members=(sfp(port, far_end),),
+            members=(sfp(port, peer, far_port),),
             mtu=9216,
             peer=peer,
             mlag_id=mlag_id,
@@ -145,7 +145,7 @@ LEAFS = tuple(
         bridge="bridge",
         peer_link=Lag(
             name="peer-link",
-            members=(sfp(15, f"leaf-{other}-sfp-sfpplus15"), sfp(16, f"leaf-{other}-sfp-sfpplus16")),
+            members=(sfp(15, f"leaf-{other}", "sfp-sfpplus15"), sfp(16, f"leaf-{other}", "sfp-sfpplus16")),
             mtu=9216,
             peer=f"leaf-{other}",
             tagged_vlans=FABRIC_VLANS,

@@ -74,13 +74,17 @@ class Fabric(_Frozen):
 
 
 class Port(_Frozen):
-    """A physical interface: NetBox `mtu`, plus the `l2mtu` custom field."""
+    """A physical interface: NetBox `mtu`, the `l2mtu` custom field and the description.
+
+    `far_device` and `far_port` are the other end of its cable, empty when there isn't exactly one.
+    """
 
     name: str
     mtu: int
     l2mtu: int
-    # The other end of its cable, `<device>-<interface>`, or empty when there isn't exactly one.
-    far_end: str = ""
+    description: str = ""
+    far_device: str = ""
+    far_port: str = ""
 
 
 class Lag(_Frozen):

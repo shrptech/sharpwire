@@ -278,6 +278,37 @@ def test_a_leaf_mgmt_off_the_mgmt_vlan_is_reported() -> None:
     assert "Leaf leaf-a's mgmt must be on mgmt VLAN 10." in problems(s)
 
 
+def _sfp1(s: Snapshot) -> dict[str, Any]:
+    return interface(s, "leaf-a", "sfp-sfpplus1")
+
+
+def _leaf_a_port(s: Snapshot) -> tuple[str, str, str]:
+    port = next(p for b in build_network(s).leafs[0].bonds for p in b.members if p.name == "sfp-sfpplus1")
+    return port.far_device, port.far_port, port.description
+
+
+def test_a_port_reads_its_far_end_and_description() -> None:
+    s = snapshot()
+    _sfp1(s)["description"] = "  spare "
+    assert _leaf_a_port(s) == ("pve1", "eno1", "  spare ")
+
+
+def test_a_port_with_two_far_ends_has_none() -> None:
+    s = snapshot()
+    _sfp1(s)["connected_endpoints"] = [
+        {"name": "eno1", "device": {"name": "pve1"}},
+        {"name": "eno2", "device": {"name": "pve1"}},
+    ]
+    assert _leaf_a_port(s) == ("", "", "")
+
+
+@pytest.mark.parametrize("ends", [[{}], [None]], ids=["not-an-interface", "null"])
+def test_a_bond_member_cabled_to_no_interface_is_reported(ends: list[Any]) -> None:
+    s = snapshot()
+    _sfp1(s)["connected_endpoints"] = ends
+    assert "leaf-a: LAG bond-pve1's members must connect to one device; they reach no device." in problems(s)
+
+
 def test_a_lag_must_be_tagged() -> None:
     s = snapshot()
     interface(s, "leaf-a", "bond-pve1")["mode"] = "access"
@@ -310,3 +341,12 @@ def test_reads_sharpwire_managed() -> None:
     device(s, "pve3")["custom_fields"]["sharpwire_managed"] = None
     network = build_network(s)
     assert [n.managed for n in network.nodes] == [True, True, False]
+
+
+def test_descriptions_reach_the_intent() -> None:
+    s = snapshot()
+    interface(s, "core-a", "vlan101")["description"] = "s1-infra-link-core-a-core-b"
+    interface(s, "core-a", "bond-leafs")["description"] = "s1-leaf1-leaf2"
+    core = build_network(s).core_by_name["core-a"]
+    assert core.vlan_interface(101).description == "s1-infra-link-core-a-core-b"
+    assert core.lag.description == "s1-leaf1-leaf2"

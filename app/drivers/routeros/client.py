@@ -131,7 +131,7 @@ class RouterOSClient:
         for path in menus:
             proplist = ",".join((*_ALWAYS, *FIELDS[path]))
             rows = await self._get(path, {".proplist": proplist})
-            # A settings menu is one object; every other menu a list of rows. All values are strings.
+            # A one-row menu comes back as an object; every other menu as a list of rows. All values are strings.
             if not (_is_row(rows) or (isinstance(rows, list) and all(_is_row(r) for r in rows))):
                 raise RouterOSError(f"{self.url} returned /{path} in a shape RouterOS doesn't use.")
             live[path] = rows

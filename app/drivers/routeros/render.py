@@ -30,6 +30,13 @@ def underlay_connection_name(node_name: str) -> str:
     return f"ul-{node_name}"
 
 
+def port_comment(p: Port) -> str:
+    """Rule: a port's comment is the far end of its cable, `<device>-<port>`; without a cable, its NetBox
+    description, or nothing (docs/10-site-standard.md). Ports carry no ownership marker: this text is derived.
+    """
+    return f"{p.far_device}-{p.far_port}" if p.far_device else p.description
+
+
 def _ports(ports: tuple[Port, ...]) -> list[Resource]:
     return [
         baseline(
@@ -37,8 +44,7 @@ def _ports(ports: tuple[Port, ...]) -> list[Resource]:
             ("name", p.name),
             ("l2mtu", str(p.l2mtu)),
             ("mtu", str(p.mtu)),
-            # Rule: a port's comment is the far end of its cable. Without one, the device's comment is left alone.
-            *((("comment", p.far_end),) if p.far_end else ()),
+            ("comment", port_comment(p)),
         )
         for p in ports
     ]

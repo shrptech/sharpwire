@@ -5,7 +5,6 @@ diff may treat it:
 
 - `item`: sharpwire adds, changes and removes it.
 - `baseline`: it always exists on the device (a physical port). sharpwire only sets fields, and never removes it.
-- `settings`: a menu with a single row and no key. sharpwire only sets fields. No menu uses it yet.
 
 Ownership is marked on the device. Every `item` carries the marker in its comment, after its text from NetBox if it
 has one (`pve1 [sharpwire]`, else `sharpwire`), and every ordered rule a `sharpwire:<chain>:<name>` comment, so the
@@ -25,7 +24,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
-ResourceKind = Literal["item", "baseline", "settings"]
+ResourceKind = Literal["item", "baseline"]
 
 
 @dataclass(frozen=True)
@@ -94,10 +93,6 @@ def baseline(path: str, *fields: tuple[str, str], key: tuple[str, ...] = ("name"
     return Resource(path=path, fields=tuple(fields), key_fields=key, kind="baseline")
 
 
-def settings(path: str, *fields: tuple[str, str]) -> Resource:
-    return Resource(path=path, fields=tuple(fields), key_fields=(), kind="settings")
-
-
 def ordered(path: str, chain: str, name: str, position: int, *fields: tuple[str, str]) -> Resource:
     """A row in an ordered menu, identified by its chain and a comment `sharpwire:<chain>:<name>`."""
     comment = f"{RULE_COMMENT_PREFIX}{chain}:{name}"
@@ -110,7 +105,7 @@ def ordered(path: str, chain: str, name: str, position: int, *fields: tuple[str,
 
 
 def _quote(value: str) -> str:
-    if value and all(c.isalnum() or c in "-_.:/,=" for c in value):
+    if value and all((c.isascii() and c.isalnum()) or c in "-_.:/,=" for c in value):
         return value
     escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
     return f'"{escaped}"'
@@ -130,8 +125,6 @@ def to_rsc(resources: Iterable[Resource]) -> str:
             current_path = r.path
         if r.kind == "item":
             lines.append(f"add {_assignments(r.fields)}")
-        elif r.kind == "settings":
-            lines.append(f"set {_assignments(r.fields)}")
         else:
             where = " ".join(f"{k}={_quote(v)}" for k, v in r.key)
             rest = [(k, v) for k, v in r.fields if k not in r.key_fields]

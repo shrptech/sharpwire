@@ -3,6 +3,7 @@
 RouterOS leaves a field at its default out of a GET (spikes/routeros/FINDINGS.md, Q1), so the diff reads a
 missing field as its default. A field sharpwire manages but doesn't render for a row is wanted at its default, so
 a value set by hand, or one sharpwire stopped rendering, shows as drift. Fields not listed here are never compared.
+A port's comment is always rendered (its far end, its NetBox description, or empty), so a stale one is cleared.
 
 These defaults are RouterOS facts, used only to compare. They never reach a device, so they aren't intent rules.
 None means "unset": the field is absent when it has no value.
@@ -16,7 +17,8 @@ What a CHR on 7.25.1 showed (tests/fixtures/routeros/):
 - virtio ports have no `l2mtu`, which needs the hardware lab.
 
 On 7.25 there is no `/interface/bridge/mlag`: MLAG is `mlag-peer-port` and its siblings on the bridge (a CRS317 on
-7.25.2, read over REST).
+7.25.2, read over REST). A bridge without MLAG reports `mlag-peer-port` as `none`, which can be written back, and
+the peer port may be set before it's a bridge port (a CHR on 7.25.1).
 """
 
 from collections.abc import Mapping
@@ -61,7 +63,7 @@ FIELDS: Mapping[str, Mapping[str, Field]] = {
     "interface/bridge": {
         "name": STR,
         "vlan-filtering": Field("bool", "no"),
-        "mlag-peer-port": STR,
+        "mlag-peer-port": Field("str", "none"),
         "comment": COMMENT,
         "disabled": DISABLED,
     },

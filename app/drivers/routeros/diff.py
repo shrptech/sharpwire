@@ -9,7 +9,7 @@ What it does with each row (docs/04-drivers.md#routeros-cores-and-leafs):
   without the marker is adopted, by setting its comment;
 - a live row carrying sharpwire's marker that's no longer rendered is removed;
 - any other live row is unmanaged: reported, never changed;
-- baseline rows (physical ports) and settings menus are only ever set. A missing one is a problem;
+- baseline rows (physical ports) are only ever set. A missing one is a problem;
 - dynamic rows are invisible.
 
 Some live states have no safe plan, and stop the plan as a problem for an operator to fix by hand (LiveStateError):
@@ -36,7 +36,7 @@ from app.drivers.routeros.resources import Resource, ResourceKind, owned
 from app.schemas.plan import Op, Unmanaged
 
 LiveRow = Mapping[str, str]
-# Menu path -> its rows. A settings menu may be given as its single row.
+# Menu path -> its rows. A menu given as a single row (RouterOS does that for one-row menus) is read as a list.
 LiveState = Mapping[str, Sequence[LiveRow] | LiveRow]
 
 
@@ -201,9 +201,6 @@ def _changes(path: str, want: Resource, row: LiveRow) -> tuple[dict[str, str | N
     for name in _spec(path):
         if name in want.key_fields:
             continue
-        if want.kind == "baseline" and name == "comment" and name not in desired:
-            # A port sharpwire has no text for keeps its own: there's no ownership marker on ports.
-            continue
         if _compared(path, desired, name) != _compared(path, row, name):
             new[name] = desired.get(name)
             old[name] = row.get(name)
@@ -274,16 +271,6 @@ def _diff_menu(
     forward: list[Op] = []
     removes: list[Op] = []
     unmanaged: list[Unmanaged] = []
-
-    if menu.kind == "settings":
-        if not rows:
-            problems.append(f"The device has no /{path} settings.")
-            return forward, removes, unmanaged
-        for want in wants:
-            new, old = _changes(path, want, rows[0])
-            if new:
-                forward.append(Op(action="set", path=path, key={}, fields=new, before=old))
-        return forward, removes, unmanaged
 
     rendered = {_identity(path, dict(w.fields)) for w in wants}
     by_identity: dict[tuple[str | None, ...], LiveRow] = {}
@@ -396,7 +383,7 @@ def simulate(live: LiveState, ops: Iterable[Op], menus: Iterable[str]) -> dict[s
             row = {".id": f"*sw{next(new_ids)}", **{k: v for k, v in op.fields.items() if v is not None}}
             place(op.path, row, op.place_before)
         elif op.action == "set":
-            row = rows[find(op.path, op.key)] if MENUS[op.path].kind != "settings" else rows[0]
+            row = rows[find(op.path, op.key)]
             for name, value in op.fields.items():
                 if value is None:
                     row.pop(name, None)
@@ -425,14 +412,11 @@ def as_resources(live: LiveState, ops: Sequence[Op], menus: Iterable[str]) -> li
         menu = MENUS[path]
         for position, row in enumerate(live_rows(live, path)):
             values = {k: v for k, v in _managed(path, row).items() if v is not None}
-            if menu.kind == "settings":
-                out.append(Resource(path=path, fields=tuple(values.items()), key_fields=(), kind="settings"))
-                continue
             for name in menu.key:
                 # A routing menu leaves out a field never written, keys included: absent and "" compare the same.
                 values.setdefault(name, row.get(name, ""))
             if menu.kind == "baseline" and "comment" in _spec(path):
-                # Rendered even when empty, so the inverse of setting a port's first comment clears it again.
+                # Kept even when empty, so the inverse of setting a port's first comment clears it again.
                 values.setdefault("comment", "")
             if menu.kind != "baseline" and not _owned(path, row):
                 if (path, _identity(path, row)) not in touched:

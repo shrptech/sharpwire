@@ -140,7 +140,7 @@ with transaction.atomic():
         for name, (mlag_id, ports, tagged) in bonds.items():
             lag = iface(
                 leaf, name, "lag", mtu=9216, mode="tagged", tagged=tagged,
-                description=name.removeprefix("bond-") if name.startswith("bond-pve") else "",
+                description=name.removeprefix("bond-") + "-bond0" if name.startswith("bond-pve") else "",
                 custom_field_data={"mlag_id": mlag_id} if mlag_id else {},
             )  # fmt: skip
             for n in ports:

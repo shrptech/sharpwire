@@ -330,9 +330,17 @@ class _Device:
         if i.get("mtu") is None or l2mtu is None:
             self.fail(f"set the MTU and the l2mtu custom field on {i['name']}.")
             return None
-        ends = [e for e in i.get("connected_endpoints") or [] if e]
-        far_end = f"{ends[0]['device']['name']}-{ends[0]['name']}" if len(ends) == 1 else ""
-        return Port(name=i["name"], mtu=i["mtu"], l2mtu=l2mtu, far_end=far_end)
+        # Only an interface counts as a far end: a cable to a circuit or a power port has no device and name.
+        ends = [e for e in i.get("connected_endpoints") or [] if e and e.get("name") and e.get("device")]
+        far_device, far_port = (ends[0]["device"]["name"], ends[0]["name"]) if len(ends) == 1 else ("", "")
+        return Port(
+            name=i["name"],
+            mtu=i["mtu"],
+            l2mtu=l2mtu,
+            description=i.get("description") or "",
+            far_device=far_device,
+            far_port=far_port,
+        )
 
     def core(self) -> Core | None:
         ids = self.asn_and_router_id()

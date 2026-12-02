@@ -2,7 +2,7 @@
   "asn_list": [
     {
       "asn": 65000,
-      "id": "1",
+      "id": "3",
       "tags": [
         {
           "slug": "overlay"
@@ -14,24 +14,6 @@
     },
     {
       "asn": 4200000001,
-      "id": "3",
-      "tags": [
-        {
-          "slug": "sharpwire-managed"
-        }
-      ]
-    },
-    {
-      "asn": 4200000002,
-      "id": "4",
-      "tags": [
-        {
-          "slug": "sharpwire-managed"
-        }
-      ]
-    },
-    {
-      "asn": 4200000011,
       "id": "5",
       "tags": [
         {
@@ -40,7 +22,7 @@
       ]
     },
     {
-      "asn": 4200000012,
+      "asn": 4200000002,
       "id": "6",
       "tags": [
         {
@@ -49,7 +31,7 @@
       ]
     },
     {
-      "asn": 4200000013,
+      "asn": 4200000011,
       "id": "7",
       "tags": [
         {
@@ -58,8 +40,26 @@
       ]
     },
     {
+      "asn": 4200000012,
+      "id": "8",
+      "tags": [
+        {
+          "slug": "sharpwire-managed"
+        }
+      ]
+    },
+    {
+      "asn": 4200000013,
+      "id": "9",
+      "tags": [
+        {
+          "slug": "sharpwire-managed"
+        }
+      ]
+    },
+    {
       "asn": 4200000100,
-      "id": "2",
+      "id": "4",
       "tags": [
         {
           "slug": "public-handoff"
@@ -73,7 +73,7 @@
   "device_list": [
     {
       "custom_fields": {
-        "asn": 3,
+        "asn": 5,
         "router_id": "10.255.255.1",
         "sharpwire_managed": true
       },
@@ -256,7 +256,7 @@
     },
     {
       "custom_fields": {
-        "asn": 4,
+        "asn": 6,
         "router_id": "10.255.255.2",
         "sharpwire_managed": true
       },
@@ -510,7 +510,7 @@
             "l2mtu": null,
             "mlag_id": 11
           },
-          "description": "pve1",
+          "description": "pve1-bond0",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -544,7 +544,7 @@
             "l2mtu": null,
             "mlag_id": 12
           },
-          "description": "pve2",
+          "description": "pve2-bond0",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -578,7 +578,7 @@
             "l2mtu": null,
             "mlag_id": 13
           },
-          "description": "pve3",
+          "description": "pve3-bond0",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -948,7 +948,7 @@
             "l2mtu": null,
             "mlag_id": 11
           },
-          "description": "pve1",
+          "description": "pve1-bond0",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -982,7 +982,7 @@
             "l2mtu": null,
             "mlag_id": 12
           },
-          "description": "pve2",
+          "description": "pve2-bond0",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1016,7 +1016,7 @@
             "l2mtu": null,
             "mlag_id": 13
           },
-          "description": "pve3",
+          "description": "pve3-bond0",
           "ip_addresses": [],
           "lag": null,
           "mode": "tagged",
@@ -1315,7 +1315,7 @@
     },
     {
       "custom_fields": {
-        "asn": 5,
+        "asn": 7,
         "router_id": "10.255.0.11",
         "sharpwire_managed": true
       },
@@ -1551,7 +1551,7 @@
     },
     {
       "custom_fields": {
-        "asn": 6,
+        "asn": 8,
         "router_id": "10.255.0.12",
         "sharpwire_managed": true
       },
@@ -1787,7 +1787,7 @@
     },
     {
       "custom_fields": {
-        "asn": 7,
+        "asn": 9,
         "router_id": "10.255.0.13",
         "sharpwire_managed": true
       },

@@ -55,13 +55,18 @@ def fingerprint(live: LiveState, menus: Iterable[str]) -> str:
 
     Counters and other fields sharpwire doesn't manage are left out, so only a change that could alter the plan
     changes the fingerprint. Order counts only where RouterOS evaluates it: within each chain of an ordered menu.
+    A port's comment is left out: it's derived from cabling, so a hand edit shouldn't void an approved plan.
     """
     canonical: dict[str, list[dict[str, str | None]]] = {}
     for path in MENUS:
         if path not in set(menus):
             continue
         rows = [
-            {name: normalise(spec, row.get(name, spec.default)) for name, spec in FIELDS[path].items()}
+            {
+                name: normalise(spec, row.get(name, spec.default))
+                for name, spec in FIELDS[path].items()
+                if not (path == "interface/ethernet" and name == "comment")
+            }
             for row in routeros_diff.live_rows(live, path)
         ]
         menu = MENUS[path]
@@ -192,14 +197,20 @@ def _mgmt_checks(target: str, ops: Sequence[Op], path: MgmtPath) -> tuple[list[s
 
 
 def _comment_warnings(target: str, ops: Sequence[Op]) -> list[PlanWarning]:
-    """Adopting a row sets its comment from NetBox, which loses a hand-written one that NetBox doesn't have."""
+    """Adopting a row sets its comment from NetBox, which loses a hand-written one that NetBox doesn't have.
+
+    Ports are left out: their comment is derived from cabling, never written by hand in NetBox.
+    """
     lost = []
+    norm = " ".join
     for op in ops:
         before = op.before.get("comment")
         # Ordered rules are keyed by their comment, so they're never adopted.
-        if op.action != "set" or not before or "comment" not in op.fields or owned(before):
+        if op.path == "interface/ethernet" or op.action != "set" or not before or "comment" not in op.fields:
             continue
-        if comment_text(op.fields["comment"]) != before:
+        if owned(before):
+            continue
+        if norm(comment_text(op.fields["comment"]).split()) != norm(before.split()):
             lost.append(f'"{before}"')
     if not lost:
         return []
