@@ -84,4 +84,5 @@ Warnings are raised for changes to:
 - the leaf MLAG config (including a new MLAG bond), or the peer-link joining or leaving a VLAN;
 - adopting a row whose hand-written comment isn't in NetBox, because it's replaced;
 - a VRRP priority, interval or preemption setting, which can move a gateway;
+- a core's plan applied out of the advised order: it changes a gateway the core is master of now, or adds one it has the lower priority for ([rollout](05-apply-and-rollout.md#rollout));
 - anything on a core's or leaf's mgmt path that isn't a [hard guard](03-pipeline-and-validation.md#hard-guards) (MTUs, LACP rate, the mgmt gateway's priority, a node's bond joining or leaving the mgmt VLAN).

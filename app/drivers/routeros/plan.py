@@ -398,6 +398,9 @@ def plan_core(network: Network, core: Core, live: LiveState) -> PlanDraft:
     draft, ops = _draft(
         core.name, desired, live, CORE_MENUS, mgmt.name, f.mgmt_vlan_id, core=path, in_use=f.public_addresses_in_use
     )
+    order = _order_warning(network, core, ops, live)
+    if order is not None:
+        draft = draft.model_copy(update={"warnings": (*draft.warnings, order)})
     unpinned = unpinned_connections(live) if BGP_CONNECTIONS in live else []
     if unpinned and any(op.action == "add" and op.path in ADDRESS_MENUS for op in ops):
         violation = (
@@ -406,6 +409,37 @@ def plan_core(network: Network, core: Core, live: LiveState) -> PlanDraft:
         )
         return draft.model_copy(update={"guard_violations": (*draft.guard_violations, violation)})
     return draft
+
+
+def _order_warning(network: Network, core: Core, ops: Sequence[Op], live: LiveState) -> PlanWarning | None:
+    """The advised order for the core pair (docs/05-apply-and-rollout.md#rollout): a change to existing gateways goes to
+    the backup first, a new gateway to the core with the higher priority first. Advised, not enforced."""
+    other = next((c for c in network.cores if c.name != core.name), None)
+    if other is None:
+        return None
+    vrrp = {vrrp_name(g): g for g, _ in network.gateways_on(core)}
+    masters = {r.get("name") for r in routeros_diff.live_rows(live, "interface/vrrp") if r.get("master") == "true"}
+    changed: set[str] = set()
+    added: set[str] = set()
+    for op in ops:
+        if _adoption_only(op):
+            continue
+        if op.path == "interface/vrrp":
+            (added if op.action == "add" else changed).add(op.key["name"])
+        elif op.path in ADDRESS_MENUS and op.action != "add":
+            changed |= {i for i in _interface_of(op) if i and i.startswith("vrrp")}
+    reasons = [f"{core.name} is master of {name} now" for name in sorted(changed & masters)]
+    for name in sorted(added):
+        gateway = vrrp.get(name)
+        mine, theirs = (gateway.member(core.name), gateway.member(other.name)) if gateway else (None, None)
+        if mine is not None and theirs is not None and theirs.priority > mine.priority:
+            reasons.append(f"{other.name} has the higher priority for {name}")
+    if not reasons:
+        return None
+    return PlanWarning(
+        code="core_order",
+        message=f"{core.name}: apply {other.name}'s plan first ({'; '.join(reasons)}), then this one.",
+    )
 
 
 def plan_leaf(network: Network, leaf: Leaf, live: LiveState) -> PlanDraft:

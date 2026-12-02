@@ -22,7 +22,13 @@ class Plan(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "plans"
     __table_args__ = (
         check_in("status", PlanStatus, "ck_plan_status"),
-        Index("uq_plans_target_id", "target_id", unique=True, postgresql_where=text("status = 'open'")),
+        # One current plan per target: open, or approved and waiting to be applied.
+        Index(
+            "uq_plans_target_id",
+            "target_id",
+            unique=True,
+            postgresql_where=text("status IN ('open', 'approved')"),
+        ),
         Index("ix_plans_target_id_created_at", "target_id", "created_at"),
     )
 

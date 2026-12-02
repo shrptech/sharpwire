@@ -20,7 +20,9 @@ Each driver pins the RouterOS versions it supports and refuses to plan against a
 - **One open plan per target.** A new plan supersedes the target's previous unapproved one. The same plan seen again (same hash: target, ops and live-state fingerprint) is kept, so drift seen every 5 minutes is one plan. An empty plan supersedes the open one with nothing: the target is back in sync.
 - **One kind of plan.** sharpwire doesn't classify plans as intent or drift. The plan shows the NetBox changelog entries since the target's last successful apply, so the approver can see whether NetBox changed or the device did.
 - **Rejection.** A rejected plan is recorded by its hash, and the same hash isn't raised again.
-- **Stale.** If live state changed before apply, the approval is void and the recomputed plan needs a fresh one ([Stale check](05-apply-and-rollout.md#stale-check)).
+- **Approved.** An approved plan stays the target's current plan while the same plan is seen again. A different one supersedes it, so an approval is for exactly one plan. After an apply it ends `applied` (kept) or `failed` (rolled back or interrupted); the runs that applied it are recorded with it.
+- **Stale.** If the device or NetBox changed before apply, the approval is void and the recomputed plan needs a fresh one ([Stale check](05-apply-and-rollout.md#stale-check)).
+- **Mid-apply.** A reconcile doesn't plan a target with an apply in progress.
 
 ## Validation
 

@@ -6,7 +6,7 @@ Every push that can affect the management path arms a rollback on the target bef
 
 ## Stale check
 
-At apply time the controller re-fetches live state. If the fingerprint changed, the plan is stale: its approval is void and the recomputed plan needs a fresh one.
+At apply time the controller rebuilds the intent from NetBox, re-reads the target and plans again. If the plan's hash changed, because the device or NetBox changed, the plan is stale: its approval is void and the recomputed plan needs a fresh one. The engine checks the live-state fingerprint once more right before it arms.
 
 ## RouterOS
 
@@ -54,7 +54,11 @@ The pair checks need the other core, so they read it too. A switched master isn'
 
 ## Rollout
 
-Each target has a lock: a session-level Postgres advisory lock (`pg_advisory_lock`) on the apply worker's own connection, released automatically if the worker dies. Locks are taken in a fixed order. Redundant members roll out one at a time: for a change to existing gateways, the core that is backup now first, then the master; for new VLANs, the core with the higher priority first; leaf A, then leaf B once MLAG is back. A failure halts the rollout and leaves the rest untouched.
+Each target has a lock: a session-level Postgres advisory lock (`pg_advisory_lock`) on the apply worker's own connection, released automatically if the worker dies. A reconcile doesn't re-plan a target with an apply in progress.
+
+Redundant members roll out one at a time: for a change to existing gateways, the core that is backup now first, then the master; for new VLANs, the core with the higher priority first; leaf A, then leaf B once MLAG is back. **sharpwire advises this order and doesn't enforce it** (decided Dec 2, 2026): a core's plan that changes a gateway it's master of now, or adds one it has the lower priority for, carries the warning `core_order` naming the core to apply first.
+
+**An apply to a core is refused while the pair isn't healthy** (decided Dec 2, 2026): the other core has an apply in progress, its last run wasn't kept, it can't be read, or a gateway has two masters or none. Fix the pair first. A failure halts the rollout and leaves the rest untouched.
 
 ## v1 procedures
 
@@ -84,7 +88,7 @@ Each device starts from a minimal hand bootstrap whose mgmt values match NetBox:
 
 ## Crash recovery
 
-On startup:
-1. Runs left in `applying` are marked interrupted.
+On every worker tick (so a worker that died is noticed by another one):
+1. Runs left in `applying` whose target lock nobody holds are marked interrupted, with a critical alert.
 2. Live state is re-fetched, and whether a rollback fired is read from the RouterOS marker.
 3. Re-plan. A run is never resumed.

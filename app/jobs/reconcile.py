@@ -10,21 +10,24 @@ import hashlib
 import logging
 import ssl
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from ipaddress import ip_address
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
+from app.drivers.routeros.apply import Device
 from app.drivers.routeros.client import RouterOSClient, RouterOSError, base_url, tls_context
 from app.drivers.routeros.diff import LiveState, LiveStateError
 from app.drivers.routeros.fabric import live_problems
 from app.drivers.routeros.plan import CORE_MENUS, CORE_READ_ONLY, LEAF_MENUS, plan_core, plan_leaf
 from app.intent.builder import BuildError, build_network
 from app.intent.models import Network
+from app.models.run import Run
 from app.models.target import Target
 from app.schemas.plan import PlanDraft
 from app.services import alerts, plans, targets
@@ -34,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 # Reads one target's menus. The default talks RouterOS REST; tests pass their own.
 Reader = Callable[[Target, Sequence[str]], Awaitable[LiveState]]
+# Opens a session to one target, for an apply (app/jobs/apply.py).
+Connector = Callable[[Target], AbstractAsyncContextManager[Device]]
 
 
 class ReconcileFailed(Exception):
@@ -49,6 +54,7 @@ class Sources:
     snapshot: Callable[[], Awaitable[dict[str, Any]]]
     change_id: Callable[[], Awaitable[int | None]]
     read: Reader
+    connect: Connector | None = None
 
 
 def sources(settings: Settings) -> Sources:
@@ -60,17 +66,20 @@ def sources(settings: Settings) -> Sources:
     async def change_id() -> int | None:
         return await latest_change_id(settings.netbox_url, settings.netbox_token)
 
-    async def read(target: Target, menus: Sequence[str]) -> LiveState:
+    def connect(target: Target) -> RouterOSClient:
         try:
             verify = tls_context(settings.routeros_ca_file)
         except (OSError, ssl.SSLError) as exc:
             logger.warning("RouterOS CA file %s unusable", settings.routeros_ca_file, exc_info=True)
             raise RouterOSError("The RouterOS CA file can't be read. Check ROUTEROS_CA_FILE.") from exc
         url = base_url(ip_address(target.address))
-        async with RouterOSClient(url, settings.routeros_username, settings.routeros_password, verify) as client:
+        return RouterOSClient(url, settings.routeros_username, settings.routeros_password, verify)
+
+    async def read(target: Target, menus: Sequence[str]) -> LiveState:
+        async with connect(target) as client:
             return await client.read(menus)
 
-    return Sources(snapshot=snapshot, change_id=change_id, read=read)
+    return Sources(snapshot=snapshot, change_id=change_id, read=read, connect=connect)
 
 
 def _plan(network: Network, target: Target, live: LiveState) -> PlanDraft:
@@ -169,7 +178,13 @@ async def _run(session_factory: async_sessionmaker[AsyncSession], source: Source
     counts = {"planned": 0, "drifted": 0, "unreadable": 0}
     read: dict[str, LiveState] = {}
 
+    async with session_factory() as session:
+        applying = set(await session.scalars(select(Run.target_id).where(Run.status == "applying")))
     for target in (t for t in present if t.managed):
+        if target.id in applying:
+            # Mid-apply, a target is neither as it was nor as planned: its plan is the apply's to settle.
+            logger.info("Reconcile skips %s: an apply is in progress", target.name)
+            continue
         try:
             live = await source.read(target, MENUS[target.kind])
             read[target.name] = live

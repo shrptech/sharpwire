@@ -14,10 +14,15 @@ OpAction = Literal["add", "set", "remove", "move"]
 TargetKind = Literal["core", "leaf"]
 
 # The Postgres job queue (app/jobs/).
-JobKind = Literal["reconcile"]
+JobKind = Literal["reconcile", "apply"]
 JobStatus = Literal["queued", "running", "done", "failed"]
 
-# A plan's life (docs/03-pipeline-and-validation.md#plan-lifecycle). Approval and apply add values in step 5.
-PlanStatus = Literal["open", "superseded"]
+# A plan's life (docs/03-pipeline-and-validation.md#plan-lifecycle): open until approved or rejected, or superseded by
+# a different plan; an approved plan ends applied (kept) or failed (rolled back, interrupted).
+PlanStatus = Literal["open", "superseded", "approved", "rejected", "applied", "failed"]
+
+# How an apply run ended (docs/05-apply-and-rollout.md). `applying` while it runs; `refused` and `stale` changed
+# nothing; `interrupted` is a run whose worker died, found by crash recovery.
+RunStatus = Literal["applying", "kept", "rolled_back", "rollback_failed", "stale", "refused", "interrupted"]
 
 AlertSeverity = Literal["warning", "critical"]

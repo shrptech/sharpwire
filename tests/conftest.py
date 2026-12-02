@@ -18,7 +18,7 @@ os.environ.setdefault("API_TOKEN", "test-api-token-placeholder")
 
 # --- The database: the real Postgres from docker compose (never a mocked DB layer, as in sharpstack) --------------
 
-TABLES = "alerts, plans, jobs, targets"
+TABLES = "alerts, runs, plans, jobs, targets"
 
 
 def _refusal() -> str | None:

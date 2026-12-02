@@ -121,3 +121,26 @@ def test_vlan_ids_as_routeros_writes_them() -> None:
     assert vlan_ids("10,20") == {10, 20}
     assert vlan_ids("200-202") == {200, 201, 202}
     assert vlan_ids("") == set() and vlan_ids(None) == set()
+
+
+def test_changing_a_gateway_this_core_is_master_of_advises_the_other_core_first() -> None:
+    live = fabric()["core-a"]
+    row(live, "interface/vrrp", name="vrrp200-v4")["priority"] = "150"
+    draft = plan_core(NETWORK, NETWORK.cores[0], live)
+    assert [w.message for w in draft.warnings if w.code == "core_order"] == [
+        "core-a: apply core-b's plan first (core-a is master of vrrp200-v4 now), then this one."
+    ]
+    # The backup changing the same gateway goes first: no warning.
+    other = fabric()["core-b"]
+    row(other, "interface/vrrp", name="vrrp200-v4")["priority"] = "150"
+    assert not [w for w in plan_core(NETWORK, NETWORK.cores[1], other).warnings if w.code == "core_order"]
+
+
+def test_a_new_gateway_goes_to_the_higher_priority_core_first() -> None:
+    live = fabric()["core-b"]
+    live["interface/vrrp"] = [r for r in live["interface/vrrp"] if r["name"] != "vrrp200-v6"]
+    live["ipv6/address"] = [r for r in live["ipv6/address"] if r["interface"] != "vrrp200-v6"]
+    draft = plan_core(NETWORK, NETWORK.cores[1], live)
+    assert [w.message for w in draft.warnings if w.code == "core_order"] == [
+        "core-b: apply core-a's plan first (core-a has the higher priority for vrrp200-v6), then this one."
+    ]

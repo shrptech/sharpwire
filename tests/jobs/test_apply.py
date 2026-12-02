@@ -1,0 +1,344 @@
+"""The apply job and crash recovery, on the test database, against in-memory devices (tests/drivers/routeros_fake.py)."""
+
+from typing import Any
+
+import pytest
+from sqlalchemy import select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.drivers.routeros.plan import plan_core
+from app.drivers.routeros.render import render_core, render_leaf
+from app.drivers.routeros.script import FIRED, scheduler_names, script_name
+from app.jobs import apply as apply_job
+from app.jobs import reconcile
+from app.models.job import Job
+from app.models.plan import Plan
+from app.models.run import Run
+from app.models.target import Target
+from app.services import alerts
+from tests.drivers.routeros_device import device_view, row
+from tests.drivers.routeros_fake import FakeDevice
+from tests.fixtures import netbox
+from tests.fixtures.example_network import example_network
+
+NETWORK = example_network()
+
+
+class Fabric:
+    """Every device in sync, core-a master of every gateway, unless a test changes it."""
+
+    def __init__(self) -> None:
+        self.devices: dict[str, FakeDevice] = {}
+        for core in NETWORK.cores:
+            device = FakeDevice(device_view(render_core(NETWORK, core)), menus=reconcile.MENUS["core"])
+            if core.name == "core-b":
+                for r in device.state["interface/vrrp"]:
+                    r.pop("master", None)
+                    r["backup"] = "true"
+            self.devices[core.name] = device
+        for leaf in NETWORK.leafs:
+            self.devices[leaf.name] = FakeDevice(device_view(render_leaf(NETWORK, leaf)), menus=reconcile.MENUS["leaf"])
+
+    def sources(self) -> reconcile.Sources:
+        async def snapshot() -> dict[str, Any]:
+            return netbox.load("example_network")
+
+        async def change_id() -> int | None:
+            return 1
+
+        async def read(target: Target, menus: Any) -> Any:
+            return await self.devices[target.name].read(menus)
+
+        return reconcile.Sources(
+            snapshot=snapshot, change_id=change_id, read=read, connect=lambda t: self.devices[t.name].connect()
+        )
+
+    @property
+    def core_a(self) -> FakeDevice:
+        return self.devices["core-a"]
+
+
+async def approved(session_factory: async_sessionmaker[AsyncSession], fabric: Fabric) -> tuple[Target, Plan]:
+    """Drift core-a, reconcile, and approve its plan. The fake learns the plan's inverse ops for its rollback."""
+    row(fabric.core_a.state, "interface/vrrp", name="vrrp200-v4")["priority"] = "150"
+    await reconcile.run(session_factory, fabric.sources())
+    draft = plan_core(NETWORK, NETWORK.cores[0], await fabric.core_a.read(reconcile.MENUS["core"]))
+    fabric.core_a.inverse_ops = list(draft.inverse_ops)
+    async with session_factory.begin() as session:
+        target = await session.scalar(select(Target).where(Target.name == "core-a"))
+        assert target is not None
+        plan = await session.scalar(select(Plan).where(Plan.target_id == target.id, Plan.status == "open"))
+        assert plan is not None
+        plan.status = "approved"
+    return target, plan
+
+
+async def apply(session_factory: async_sessionmaker[AsyncSession], fabric: Fabric, target: Target) -> Run:
+    return await apply_job.run(session_factory, fabric.sources(), target.id, clock=fabric.core_a.timer)
+
+
+async def plan_status(session_factory: async_sessionmaker[AsyncSession], plan: Plan) -> str:
+    async with session_factory() as s:
+        stored = await s.get(Plan, plan.id)
+        assert stored is not None
+        return stored.status
+
+
+async def test_an_approved_plan_is_applied_and_kept(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    fabric = Fabric()
+    target, plan = await approved(session_factory, fabric)
+
+    run = await apply(session_factory, fabric, target)
+
+    assert run.status == "kept", run.log
+    assert row(fabric.core_a.state, "interface/vrrp", name="vrrp200-v4")["priority"] == "200"
+    assert await plan_status(session_factory, plan) == "applied"
+    assert run.export and run.baseline and run.health and run.finished_at is not None
+    async with session_factory() as s:
+        jobs = list(await s.scalars(select(Job.kind).where(Job.status == "queued")))
+    assert jobs == ["reconcile"]
+    # The next reconcile finds core-a in sync.
+    await reconcile.run(session_factory, fabric.sources())
+    async with session_factory() as s:
+        assert (
+            await s.scalar(select(Plan).where(Plan.target_id == target.id, Plan.status.in_(("open", "approved"))))
+            is None
+        )
+
+
+async def test_a_plan_that_went_stale_is_superseded_and_nothing_is_written(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fabric = Fabric()
+    target, plan = await approved(session_factory, fabric)
+    row(fabric.core_a.state, "interface/vlan", name="vlan200")["mtu"] = "1400"
+
+    run = await apply(session_factory, fabric, target)
+
+    assert run.status == "stale"
+    assert fabric.core_a.writes == []
+    assert await plan_status(session_factory, plan) == "superseded"
+
+
+async def test_a_failed_health_check_rolls_back_and_raises_a_critical_alert(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fabric = Fabric()
+    target, plan = await approved(session_factory, fabric)
+    device = fabric.core_a
+
+    async def lose_the_gateway(seconds: float) -> None:
+        device.timer.t += seconds
+        device.pings["2001:db8:100::1"] = 0
+
+    device.timer.sleep = lose_the_gateway
+
+    run = await apply(session_factory, fabric, target)
+
+    assert run.status == "rolled_back"
+    assert row(device.state, "interface/vrrp", name="vrrp200-v4")["priority"] == "150"
+    assert await plan_status(session_factory, plan) == "failed"
+    async with session_factory() as s:
+        (alert,) = await alerts.open_alerts(s, "target:core-a:apply")
+    assert alert.severity == "critical" and "Rolled back" in alert.message
+
+
+async def other_core_ran(session_factory: async_sessionmaker[AsyncSession], status: str) -> None:
+    async with session_factory.begin() as s:
+        core_b = await s.scalar(select(Target).where(Target.name == "core-b"))
+        plan = await s.scalar(select(Plan))
+        assert core_b is not None and plan is not None
+        s.add(Run(target_id=core_b.id, plan_id=plan.id, status=status))
+
+
+@pytest.mark.parametrize(
+    ("make_it_unhealthy", "reason"),
+    [
+        (lambda sf: other_core_ran(sf, "rolled_back"), "core-b's last apply ended rolled back"),
+        (lambda sf: other_core_ran(sf, "interrupted"), "core-b's last apply ended interrupted"),
+    ],
+)
+async def test_an_apply_is_refused_while_the_pair_isnt_healthy(
+    session_factory: async_sessionmaker[AsyncSession], make_it_unhealthy: Any, reason: str
+) -> None:
+    fabric = Fabric()
+    target, plan = await approved(session_factory, fabric)
+    await make_it_unhealthy(session_factory)
+
+    run = await apply(session_factory, fabric, target)
+
+    assert run.status == "refused" and run.detail.startswith(reason)
+    assert fabric.core_a.writes == []
+    assert await plan_status(session_factory, plan) == "approved"
+    async with session_factory() as s:
+        (alert,) = await alerts.open_alerts(s, "target:core-a:apply")
+    assert alert.severity == "warning"
+
+
+async def test_an_unreadable_other_core_or_a_split_gateway_refuses_the_apply(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fabric = Fabric()
+    target, _ = await approved(session_factory, fabric)
+    async with session_factory.begin() as s:
+        await s.execute(update(Target).where(Target.name == "core-b").values(last_error="it didn't answer"))
+    run = await apply(session_factory, fabric, target)
+    assert run.status == "refused" and "core-b can't be read" in run.detail
+
+    async with session_factory.begin() as s:
+        await s.execute(update(Target).values(last_error=None))
+        await alerts.raise_alert(
+            s, dedup_key="fabric:vrrp-master:x", topic="fabric:vrrp-master", severity="critical", message="two masters"
+        )
+    run = await apply(session_factory, fabric, target)
+    assert run.status == "refused" and "two masters or none" in run.detail
+
+
+async def test_another_apply_on_the_other_core_refuses_this_one(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fabric = Fabric()
+    target, _ = await approved(session_factory, fabric)
+    async with session_factory() as s:
+        core_b = await s.scalar(select(Target).where(Target.name == "core-b"))
+    assert core_b is not None
+    engine = session_factory.kw["bind"]
+    async with engine.connect() as holder:
+        await holder.execute(text("SELECT pg_advisory_lock(hashtext(:k))"), {"k": apply_job.lock_key(core_b.id)})
+        await holder.commit()
+        run = await apply(session_factory, fabric, target)
+        assert run.status == "refused" and "core-b is being applied" in run.detail
+        # And the same target twice: the second is refused before it starts.
+        await holder.execute(text("SELECT pg_advisory_lock(hashtext(:k))"), {"k": apply_job.lock_key(target.id)})
+        await holder.commit()
+        with pytest.raises(apply_job.ApplyRefused, match="Another apply to this target is running"):
+            await apply(session_factory, fabric, target)
+
+
+async def test_a_leaf_is_refused_until_step_7(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    fabric = Fabric()
+    await approved(session_factory, fabric)
+    async with session_factory.begin() as s:
+        leaf = await s.scalar(select(Target).where(Target.name == "leaf-a"))
+        assert leaf is not None
+        s.add(
+            Plan(
+                target_id=leaf.id,
+                status="approved",
+                hash="h",
+                fingerprint="f",
+                ops=[],
+                inverse_ops=[],
+                diff="",
+                warnings=[],
+                guard_violations=[],
+                unmanaged=[],
+            )
+        )
+    run = await apply_job.run(session_factory, fabric.sources(), leaf.id)
+    assert run.status == "refused" and "build step 7" in run.detail
+
+
+async def test_no_approved_plan_is_refused_before_anything_starts(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fabric = Fabric()
+    await reconcile.run(session_factory, fabric.sources())
+    async with session_factory() as s:
+        target = await s.scalar(select(Target).where(Target.name == "core-a"))
+    assert target is not None
+    with pytest.raises(apply_job.ApplyRefused, match="no approved plan"):
+        await apply(session_factory, fabric, target)
+
+
+async def test_a_reconcile_leaves_a_target_mid_apply_alone(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    fabric = Fabric()
+    target, plan = await approved(session_factory, fabric)
+    async with session_factory.begin() as s:
+        s.add(Run(target_id=target.id, plan_id=plan.id, status="applying"))
+    row(fabric.core_a.state, "interface/vlan", name="vlan10")["mtu"] = "1400"  # half-applied, say
+    await reconcile.run(session_factory, fabric.sources())
+    assert await plan_status(session_factory, plan) == "approved"
+
+
+# --- Crash recovery ---------------------------------------------------------------------------------------------------
+
+
+async def stuck_run(session_factory: async_sessionmaker[AsyncSession], fabric: Fabric) -> tuple[Target, Plan, Run]:
+    target, plan = await approved(session_factory, fabric)
+    async with session_factory.begin() as s:
+        run = Run(target_id=target.id, plan_id=plan.id, status="applying")
+        s.add(run)
+    return target, plan, run
+
+
+async def recovered(session_factory: async_sessionmaker[AsyncSession], run: Run) -> Run:
+    async with session_factory() as s:
+        stored = await s.get(Run, run.id)
+        assert stored is not None
+        return stored
+
+
+async def test_an_interrupted_run_whose_rollback_is_still_armed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fabric = Fabric()
+    _, plan, run = await stuck_run(session_factory, fabric)
+    name = apply_job.run_name(run)
+    device = fabric.core_a
+    await device.add("system/script", {"name": script_name(name), "source": ""})
+    for scheduler in scheduler_names(name):
+        await device.add("system/scheduler", {"name": scheduler, "start-time": "startup"})
+
+    assert await apply_job.recover(session_factory, fabric.sources()) == 1
+
+    stored = await recovered(session_factory, run)
+    assert stored.status == "interrupted" and "still armed" in stored.detail
+    assert await plan_status(session_factory, plan) == "failed"
+    async with session_factory() as s:
+        (alert,) = await alerts.open_alerts(s, "target:core-a:apply")
+    assert alert.severity == "critical" and "interrupted" in alert.message
+
+
+async def test_an_interrupted_run_whose_rollback_fired(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    fabric = Fabric()
+    _, _, run = await stuck_run(session_factory, fabric)
+    await fabric.core_a.add("system/script", {"name": script_name(apply_job.run_name(run)), "comment": FIRED})
+    await apply_job.recover(session_factory, fabric.sources())
+    assert "rollback fired" in (await recovered(session_factory, run)).detail
+
+
+async def test_a_run_whose_lock_is_held_is_still_running_and_left_alone(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fabric = Fabric()
+    target, _, run = await stuck_run(session_factory, fabric)
+    engine = session_factory.kw["bind"]
+    async with engine.connect() as holder:
+        await holder.execute(text("SELECT pg_advisory_lock(hashtext(:k))"), {"k": apply_job.lock_key(target.id)})
+        await holder.commit()
+        assert await apply_job.recover(session_factory, fabric.sources()) == 0
+    assert (await recovered(session_factory, run)).status == "applying"
+
+
+async def test_the_worker_runs_a_queued_apply(
+    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.config import get_settings
+    from app.jobs import worker
+
+    fabric = Fabric()
+    target, plan = await approved(session_factory, fabric)
+    async with session_factory.begin() as s:
+        stored = await s.get(Plan, plan.id)
+        assert stored is not None
+        await apply_job.request(s, stored)
+        # The reconcile the drift queued isn't the job under test.
+        await s.execute(update(Job).where(Job.kind == "reconcile").values(status="done"))
+    # The worker's apply uses the real clock by default: give it the fake device's.
+    monkeypatch.setattr(apply_job, "Clock", lambda: fabric.core_a.timer)
+
+    job = await worker.run_one(session_factory, get_settings(), fabric.sources())
+
+    assert job is not None and job.kind == "apply" and job.status == "done" and job.target_id == target.id
+    assert await plan_status(session_factory, plan) == "applied"
