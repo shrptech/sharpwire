@@ -228,3 +228,14 @@ async def test_unexpected_answers_are_read_errors(path: str, response: httpx.Res
 def test_the_lab_capture_removes_exactly_sharpwires_rows(comment: str) -> None:
     chain = comment.split(":")[1] if comment.startswith("sharpwire:") else None
     assert is_sharpwires(comment) == owned(comment, chain)
+
+
+def test_every_vrrp_interface_on_the_chr_is_valid() -> None:
+    # The render's order (VRRP interfaces before their addresses) gives working gateways once they've settled,
+    # IPv4 with its link-local /32 included.
+    vrrp = live()["interface/vrrp"]
+    assert [(r["name"], r.get("invalid")) for r in vrrp] == [
+        ("vrrp10-v6", "false"),
+        ("vrrp200-v4", "false"),
+        ("vrrp200-v6", "false"),
+    ]

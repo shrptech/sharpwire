@@ -366,3 +366,16 @@ def test_an_uptime_that_cant_be_read_is_up_not_restarted() -> None:
     before = {"bgp a": "up 3600"}
     assert regressions(before, {"bgp a": "up"}, 30, set()) == []
     assert regressions({"bgp a": "up"}, {"bgp a": "down"}, 30, set()) == ["bgp a is down"]
+
+
+def test_booleans_read_from_rest_are_written_as_yes_and_no_in_the_script() -> None:
+    # REST reads back true/false; RouterOS script refuses them ("must be either yes or no", found on the CHR).
+    op = Op(
+        action="add",
+        path="interface/vrrp",
+        key={"name": "vrrp200-v4"},
+        fields={"name": "vrrp200-v4", "preemption-mode": "false", "disabled": "true"},
+    )
+    assert command(op) == '/interface vrrp add name="vrrp200-v4" preemption-mode="no" disabled="yes"'
+    reset = Op(action="set", path="interface/vlan", key={"name": "vlan10"}, fields={"disabled": None})
+    assert command(reset) == '/interface vlan set [find name="vlan10"] disabled="no"'

@@ -2,7 +2,7 @@
  "live": {
   "interface/bonding": [
    {
-    ".id": "*11",
+    ".id": "*19",
     "arp": "enabled",
     "arp-interval": "100ms",
     "arp-ip-targets": "",
@@ -29,7 +29,7 @@
   ],
   "interface/bridge": [
    {
-    ".id": "*12",
+    ".id": "*1A",
     "actual-mtu": "9216",
     "ageing-time": "5m",
     "arp": "enabled",
@@ -71,7 +71,7 @@
   ],
   "interface/bridge/port": [
    {
-    ".id": "*0",
+    ".id": "*1",
     ".nextid": "*FFFFFFFF",
     "actual-path-cost": "20000",
     "auto-isolate": "false",
@@ -79,7 +79,7 @@
     "bridge": "bridge1",
     "broadcast-flood": "true",
     "comment": "lab-leaf1-leaf2 [sharpwire]",
-    "debug-info": " prio 0x80 num 1\n role:Designated (Disabled) pathcost 20000 20000 learn 0 forward 0 infoIs Mine edge 0 sendRSTP 1 isolate 0\n proposing 1 agreed 0 agree 0 synced 1 sync 0 newInfo 0 disputed 0 infoInternal 0 tcProp 0\n migration:CHK_RSTP tc:Inactive\n mtimes: messageAge: 0(0) maxAge: 0(0) forwardDelay: 0(0) helloTime: 0(0) remainingHops: 0\n mprio: RootId: 8000:000000000000 extRPC: 0 RRootId: 8000:000000000000 intRPC: 0 dsgnBrId: 8000:000000000000 tP: 0x0 rP: 0x0\n ptimes: messageAge: 0(0) maxAge: 5120(20) forwardDelay: 3840(15) helloTime: 512(2) remainingHops: 20\n pprio: RootId: 8000:525400000102 extRPC: 0 RRootId: 8000:525400000102 intRPC: 0 dsgnBrId: 8000:525400000102 tP: 0x8001 rP: 0x8001\n dtimes: messageAge: 0(0) maxAge: 5120(20) forwardDelay: 3840(15) helloTime: 512(2) remainingHops: 20\n dprio: RootId: 8000:525400000102 extRPC: 0 RRootId: 8000:525400000102 intRPC: 0 dsgnBrId: 8000:525400000102 tP: 0x8001 rP: 0x8001\n timers: mdelayWhile: 2 edgeDelayWhile: 2 helloWhen: 1 rcvdInfoWhile: 0 tcWhile: 0 fdWhile: 19 rrWhile: 0 rbWhile: 0 tcDetected: 0\n",
+    "debug-info": " prio 0x80 num 1\n role:Designated (Disabled) pathcost 20000 20000 learn 1 forward 1 infoIs Mine edge 1 sendRSTP 1 isolate 0\n proposing 1 agreed 1 agree 0 synced 1 sync 0 newInfo 0 disputed 0 infoInternal 0 tcProp 0\n migration:SENSING tc:Learning\n mtimes: messageAge: 0(0) maxAge: 0(0) forwardDelay: 0(0) helloTime: 0(0) remainingHops: 0\n mprio: RootId: 8000:000000000000 extRPC: 0 RRootId: 8000:000000000000 intRPC: 0 dsgnBrId: 8000:000000000000 tP: 0x0 rP: 0x0\n ptimes: messageAge: 0(0) maxAge: 5120(20) forwardDelay: 3840(15) helloTime: 512(2) remainingHops: 20\n pprio: RootId: 8000:525400000102 extRPC: 0 RRootId: 8000:525400000102 intRPC: 0 dsgnBrId: 8000:525400000102 tP: 0x8001 rP: 0x8001\n dtimes: messageAge: 0(0) maxAge: 5120(20) forwardDelay: 3840(15) helloTime: 512(2) remainingHops: 20\n dprio: RootId: 8000:525400000102 extRPC: 0 RRootId: 8000:525400000102 intRPC: 0 dsgnBrId: 8000:525400000102 tP: 0x8001 rP: 0x8001\n timers: mdelayWhile: 0 edgeDelayWhile: 0 helloWhen: 2 rcvdInfoWhile: 0 tcWhile: 0 fdWhile: 0 rrWhile: 0 rbWhile: 0 tcDetected: 0\n",
     "designated-bridge-id": "0x8000.52:54:00:00:01:02",
     "designated-cost": "0",
     "designated-port-id": "0x80.1",
@@ -87,12 +87,12 @@
     "discard-transitions": "0",
     "dynamic": "false",
     "edge": "auto",
-    "edge-port": "false",
+    "edge-port": "true",
     "edge-port-discovery": "true",
     "external-fdb-status": "false",
     "fast-leave": "false",
-    "forward-transitions": "0",
-    "forwarding": "false",
+    "forward-transitions": "1",
+    "forwarding": "true",
     "frame-types": "admit-only-vlan-tagged",
     "horizon": "none",
     "hw": "true",
@@ -101,7 +101,7 @@
     "ingress-filtering": "true",
     "interface": "bonding1",
     "learn": "auto",
-    "learning": "false",
+    "learning": "true",
     "managed": "false",
     "multicast-router": "temporary-query",
     "mvrp-applicant-state": "normal-participant",
@@ -124,7 +124,7 @@
     "trusted-arp": "false",
     "trusted-dhcpv6": "false",
     "trusted-ra": "false",
-    "tx-bpdu": "1",
+    "tx-bpdu": "4",
     "tx-tc": "0",
     "unknown-multicast-flood": "true",
     "unknown-unicast-flood": "true"
@@ -132,7 +132,7 @@
   ],
   "interface/bridge/vlan": [
    {
-    ".id": "*1",
+    ".id": "*2",
     "bridge": "bridge1",
     "comment": "bridge [sharpwire]",
     "current-tagged": "bridge1,bonding1",
@@ -239,7 +239,7 @@
   ],
   "interface/vlan": [
    {
-    ".id": "*13",
+    ".id": "*1B",
     "arp": "enabled",
     "arp-accept": "false",
     "arp-timeout": "auto",
@@ -261,7 +261,7 @@
     "vlan-id": "10"
    },
    {
-    ".id": "*14",
+    ".id": "*1C",
     "arp": "enabled",
     "arp-accept": "false",
     "arp-timeout": "auto",
@@ -284,7 +284,7 @@
    },
    {
     ".about": "MTU > L2MTU",
-    ".id": "*15",
+    ".id": "*1D",
     "arp": "enabled",
     "arp-accept": "false",
     "arp-timeout": "auto",
@@ -308,18 +308,18 @@
   ],
   "interface/vrrp": [
    {
-    ".about": "No IPv6 address!",
-    ".id": "*16",
+    ".id": "*1E",
     "arp": "enabled",
     "arp-timeout": "auto",
     "authentication": "none",
+    "backup": "true",
     "comment": "vlan10-lab-infra-mgmt-v6 [sharpwire]",
     "connection-tracking-mode": "passive-active",
     "disabled": "false",
     "group-authority": "",
     "interface": "vlan10",
     "interval": "1s",
-    "invalid": "true",
+    "invalid": "false",
     "mac-address": "00:00:5E:00:02:0A",
     "mtu": "1500",
     "name": "vrrp10-v6",
@@ -337,18 +337,18 @@
     "vrid": "10"
    },
    {
-    ".about": "No IPv4 address!",
-    ".id": "*17",
+    ".id": "*1F",
     "arp": "enabled",
     "arp-timeout": "auto",
     "authentication": "none",
+    "backup": "true",
     "comment": "vlan200-lab-public-200-v4 [sharpwire]",
     "connection-tracking-mode": "passive-active",
     "disabled": "false",
     "group-authority": "",
     "interface": "vlan200",
     "interval": "1s",
-    "invalid": "true",
+    "invalid": "false",
     "mac-address": "00:00:5E:00:01:01",
     "mtu": "1500",
     "name": "vrrp200-v4",
@@ -366,18 +366,18 @@
     "vrid": "1"
    },
    {
-    ".about": "No IPv6 address!",
-    ".id": "*18",
+    ".id": "*20",
     "arp": "enabled",
     "arp-timeout": "auto",
     "authentication": "none",
+    "backup": "true",
     "comment": "vlan200-lab-public-200-v6 [sharpwire]",
     "connection-tracking-mode": "passive-active",
     "disabled": "false",
     "group-authority": "",
     "interface": "vlan200",
     "interval": "1s",
-    "invalid": "true",
+    "invalid": "false",
     "mac-address": "00:00:5E:00:02:02",
     "mtu": "1500",
     "name": "vrrp200-v6",
@@ -409,7 +409,7 @@
     "vrf": "main"
    },
    {
-    ".id": "*5",
+    ".id": "*7",
     "actual-interface": "vlan200",
     "address": "169.254.100.1/32",
     "comment": "lab-public-200 [sharpwire]",
@@ -422,7 +422,7 @@
     "vrf": "main"
    },
    {
-    ".id": "*6",
+    ".id": "*8",
     "actual-interface": "vrrp200-v4",
     "address": "198.51.100.1/26",
     "comment": "vlan200-lab-public-200-v4 [sharpwire]",
@@ -490,7 +490,7 @@
     "vrf": "main"
    },
    {
-    ".id": "*28",
+    ".id": "*47",
     "actual-interface": "bridge1",
     "address": "fe80::5054:ff:fe00:102/64",
     "advertise": "false",
@@ -508,7 +508,7 @@
     "vrf": "main"
    },
    {
-    ".id": "*29",
+    ".id": "*48",
     "actual-interface": "lo",
     "address": "2001:db8:ff::1/128",
     "advertise": "false",
@@ -529,7 +529,7 @@
     "vrf": "main"
    },
    {
-    ".id": "*2A",
+    ".id": "*49",
     "actual-interface": "sfp-sfpplus4",
     "address": "2001:db8:10:1::/127",
     "advertise": "false",
@@ -550,7 +550,7 @@
     "vrf": "main"
    },
    {
-    ".id": "*2B",
+    ".id": "*4A",
     "actual-interface": "vlan4000",
     "address": "2001:db8:10::/127",
     "advertise": "false",
@@ -571,7 +571,7 @@
     "vrf": "main"
    },
    {
-    ".id": "*2C",
+    ".id": "*4B",
     "actual-interface": "vrrp10-v6",
     "address": "2001:db8:100::1/64",
     "advertise": "false",
@@ -592,7 +592,7 @@
     "vrf": "main"
    },
    {
-    ".id": "*2D",
+    ".id": "*4C",
     "actual-interface": "vrrp200-v6",
     "address": "2001:db8:70:200::1/64",
     "advertise": "false",
@@ -610,6 +610,60 @@
     "preferred": "forever",
     "slave": "false",
     "valid": "forever",
+    "vrf": "main"
+   },
+   {
+    ".id": "*4D",
+    "actual-interface": "vlan200",
+    "address": "fe80::5054:ff:fe00:102/64",
+    "advertise": "false",
+    "auto-link-local": "true",
+    "deprecated": "false",
+    "disabled": "false",
+    "dynamic": "true",
+    "eui-64": "false",
+    "from-pool": "",
+    "interface": "vlan200",
+    "invalid": "false",
+    "link-local": "true",
+    "no-dad": "false",
+    "slave": "false",
+    "vrf": "main"
+   },
+   {
+    ".id": "*4E",
+    "actual-interface": "vlan10",
+    "address": "fe80::5054:ff:fe00:102/64",
+    "advertise": "false",
+    "auto-link-local": "true",
+    "deprecated": "false",
+    "disabled": "false",
+    "dynamic": "true",
+    "eui-64": "false",
+    "from-pool": "",
+    "interface": "vlan10",
+    "invalid": "false",
+    "link-local": "true",
+    "no-dad": "false",
+    "slave": "false",
+    "vrf": "main"
+   },
+   {
+    ".id": "*4F",
+    "actual-interface": "vlan4000",
+    "address": "fe80::5054:ff:fe00:102/64",
+    "advertise": "false",
+    "auto-link-local": "true",
+    "deprecated": "false",
+    "disabled": "false",
+    "dynamic": "true",
+    "eui-64": "false",
+    "from-pool": "",
+    "interface": "vlan4000",
+    "invalid": "false",
+    "link-local": "true",
+    "no-dad": "false",
+    "slave": "false",
     "vrf": "main"
    }
   ]

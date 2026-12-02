@@ -36,6 +36,18 @@ def _find(key: dict[str, str]) -> str:
     return "[find " + " ".join(f"{k}={quote(v)}" for k, v in key.items()) + "]"
 
 
+# REST reads booleans back as true/false, but RouterOS script takes only yes/no ("invalid value of disabled, must
+# be either yes or no", a CHR on 7.25.1): inverse ops carry values as read, so they're translated here.
+_SCRIPT_BOOL = {"true": "yes", "false": "no", "yes": "yes", "no": "no"}
+
+
+def _value(path: str, name: str, value: str) -> str:
+    spec = FIELDS.get(path, {}).get(name)
+    if spec is not None and spec.kind == "bool":
+        return _SCRIPT_BOOL.get(value.lower(), value)
+    return value
+
+
 def _assign(path: str, fields: dict[str, str | None]) -> str:
     """`k="v"` for each field, and `!k` to unset a field that has no value to go back to."""
     parts = []
@@ -43,10 +55,12 @@ def _assign(path: str, fields: dict[str, str | None]) -> str:
         if v is None:
             default = FIELDS[path][k].default if k in FIELDS.get(path, {}) else None
             parts.append(
-                f"{k}={quote(default)}" if default is not None else ('comment=""' if k == "comment" else f"!{k}")
+                f"{k}={quote(_value(path, k, default))}"
+                if default is not None
+                else ('comment=""' if k == "comment" else f"!{k}")
             )
         else:
-            parts.append(f"{k}={quote(v)}")
+            parts.append(f"{k}={quote(_value(path, k, v))}")
     return " ".join(parts)
 
 

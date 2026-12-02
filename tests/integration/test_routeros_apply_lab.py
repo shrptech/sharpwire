@@ -21,6 +21,7 @@ from app.drivers.routeros.plan import CORE_MENUS, fingerprint
 from app.drivers.routeros.render import render_core
 from app.drivers.routeros.resources import Resource
 from app.drivers.routeros.script import FIRED, script_name
+from app.intent.models import Network
 from app.schemas.plan import Op
 from tests.fixtures.example_network import example_network
 from tests.fixtures.routeros.capture import PORTS, _swap
@@ -34,7 +35,7 @@ NETWORK = example_network()
 CORE = NETWORK.core_by_name["core-a"]
 
 
-def lab_desired() -> list[Resource]:
+def lab_desired(network: Network = NETWORK) -> list[Resource]:
     """core-a's render with the CHR's port names, and without l2mtu."""
     return [
         Resource(
@@ -43,7 +44,7 @@ def lab_desired() -> list[Resource]:
             key_fields=r.key_fields,
             kind=r.kind,
         )
-        for r in render_core(NETWORK, CORE)
+        for r in render_core(network, network.core_by_name["core-a"])
     ]
 
 
@@ -155,4 +156,39 @@ async def test_the_armed_timer_fires_on_the_chr_by_itself() -> None:
         assert await client.find("system/scheduler", {"name": "sharpwire-rb-lab-fire-at"}) is None
         assert await client.find("system/scheduler", {"name": "sharpwire-rb-lab-fire-boot"}) is None
         await client.remove("system/script", {"name": script_name("lab-fire")})
+        await converge(client)
+
+
+async def test_removing_a_public_vlan_and_a_default_roll_back_on_the_chr() -> None:
+    """The riskier shapes, on RouterOS: removing a VLAN interface with its VRRP interfaces and addresses (their
+    inverse re-adds every row in order, values quoted as read), and a field set whose inverse goes back to its
+    RouterOS default. A refused last op makes the real script roll it all back."""
+    from tests.drivers.test_routeros_diff import without_vlan200
+
+    async with lab() as client:
+        await converge(client)
+        # The bond's hash policy at its default (layer-2), so the plan's inverse writes the default back.
+        await client.set("interface/bonding", {"name": "bonding1"}, {"transmit-hash-policy": "layer-2"})
+        live = await client.read(CORE_MENUS)
+        desired = lab_desired(without_vlan200())
+        ops = list(routeros_diff.diff(desired, live, CORE_MENUS).ops)
+        paths = {(op.action, op.path) for op in ops}
+        assert {("remove", "interface/vlan"), ("remove", "interface/vrrp"), ("remove", "ip/address")} <= paths
+        assert ("set", "interface/bonding") in paths
+        ops.append(
+            Op(
+                action="add",
+                path="ip/address",
+                key={"address": "192.0.2.9/32", "interface": "nowhere"},
+                fields={"address": "192.0.2.9/32", "interface": "nowhere"},
+            )
+        )
+        run = engine(client, live, "lab-shapes", ops, timedelta(minutes=5))
+        run.desired = desired
+
+        result = await run()
+
+        assert result.status == "rolled_back", result.log
+        assert fingerprint(await client.read(CORE_MENUS), CORE_MENUS) == fingerprint(live, CORE_MENUS)
+        await client.remove("system/script", {"name": script_name("lab-shapes")})
         await converge(client)

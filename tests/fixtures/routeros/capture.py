@@ -36,12 +36,14 @@ PATCH in render order), not sharpwire's apply.
 import json
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).parent
 # The CHR has virtio NICs: ether1 is the lab's mgmt, ether2 and ether3 stand in for the core's bond ports, and ether4
 # for its direct link to the other core (EXTRA_NIC adds ether3 and ether4).
+SETTLE_SECONDS = 5
 PORTS = {"sfp-sfpplus1": "ether2", "sfp-sfpplus2": "ether3", "sfp-sfpplus4": "ether4"}
 LAB_HOST = "192.168.88.1"
 
@@ -112,6 +114,8 @@ def apply(resources_file: str, out_file: str) -> None:
         else:
             check(c.post(f"/{r['path']}/set", json=fields))
     version = c.get("/system/resource").json()["version"]
+    # A VRRP interface reads invalid for a moment after it and its addresses are added: let it settle first.
+    time.sleep(SETTLE_SECONDS)
     live = {path: c.get(f"/{path}").json() for path in spec["menus"]}
     Path(out_file).write_text(json.dumps({"version": version, "live": live}, indent=1))
 
