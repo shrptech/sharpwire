@@ -53,7 +53,7 @@ Upstream ISP sessions, their filters and announced aggregates (from the NetBox B
 
 ## Phase 2: VPC
 
-Postponed Dec 1, 2026, with everything it stands on: the EVPN underlay (VLANs 101/102, loopbacks, node ASNs, BGP and BFD on the cores), the EVPN controller, VRFs and FRR on the nodes, and corosync link1. The design is the [EVPN doc](network/proxmox-evpn-ipv6-underlay.md); the core render for it was built, and is still the code until build steps 2 and 3 replace it. The public network stays on VLANs and VRRP.
+Postponed Dec 1, 2026, with everything it stands on: the EVPN underlay (VLANs 101/102, loopbacks, node ASNs, BGP and BFD on the cores), the EVPN controller, VRFs and FRR on the nodes, and corosync link1. The design is the [EVPN doc](network/proxmox-evpn-ipv6-underlay.md); the core render for it was built, and replaced by the VLAN render in build steps 2 and 3; it's in git history. The public network stays on VLANs and VRRP.
 
 ### Network
 

@@ -6,7 +6,7 @@ Guidance for anyone, human or agent, working in this repository.
 
 sharpwire gets config from NetBox to the network. Phase 1 is the MikroTik cores and leafs: public VLANs with VRRP gateways on the two cores. Proxmox VE (SDN, node files, cluster files) comes after that ([`docs/later-proxmox.md`](docs/later-proxmox.md)), and VPC with EVPN and the VyOS gateways is postponed to phase 2. It renders full declarative config, diffs it against live state, and applies human-approved plans with a rollback armed on the target.
 
-**The code renders and guards the VLAN and VRRP design** (steps 2 and 3 of the [build plan](docs/08-testing-build-plan-risks.md#build-plan)). Nothing applies yet: core apply is step 5.
+**The code builds, renders, guards and applies the VLAN and VRRP design to the cores** (steps 2 to 5 of the [build plan](docs/08-testing-build-plan-risks.md#build-plan)): core apply with an armed rollback, approvals, the audit log, Kanidm login and a UI. Leaf apply is step 7; BGP from NetBox is step 6.
 
 **The design is in [`docs/`](docs/README.md). Read it before changing behaviour.** Start with the README's "v1 in one table" and "Decisions". Anything in [`docs/later.md`](docs/later.md) or [`docs/later-proxmox.md`](docs/later-proxmox.md) is designed but must not be built yet. If code and the docs disagree, fix whichever is wrong in the same change. The network design ([`docs/network/`](docs/network/public-vlan-vrrp.md)) wins over everything else.
 
@@ -42,7 +42,7 @@ NETBOX_ROOT=$PWD/testing uv run netbox test sharpwire_netbox --keepdb
 | `app/services/` | Everything else that isn't a router, a job or a driver. Imports neither `fastapi.Depends`/`Request` nor `app.api` |
 | `app/jobs/` | The Postgres job queue (`SELECT … FOR UPDATE SKIP LOCKED`) and job bodies. No Celery, no Redis |
 | `app/intent/` | The vendor-neutral intent model (Pydantic) that drivers render from, with the cross-target rules, and the builder that makes it from a NetBox GraphQL snapshot |
-| `app/drivers/` | One package per target type (`routeros`, `proxmox`, later `vyos`): render, fetch live state, apply, health checks |
+| `app/drivers/` | One package per target type (`routeros` now; `proxmox` with the Proxmox targets, `vyos` in phase 2): render, fetch live state, apply, health checks |
 | `app/enums.py` | Every shared value list, as a `Literal`. Imports nothing from the app |
 | `alembic/` | Migrations |
 | `tests/` | Unit tests; `tests/integration/` needs live NetBox and the labs |
@@ -75,7 +75,7 @@ Import direction: `api → jobs, services, drivers, schemas, models`; `jobs → 
   - Pydantic schemas are `<Model>Create`/`Update`/`Response`/`Page`;
   - booleans use `is_` only for identity predicates; toggles are positive bare words (`managed`, not `is_unmanaged`).
 - **Migrations:** every schema change gets its own new revision, never folded into an old one.
-- **Audit log:** mirror sharpstack's `audit_logs`. Rows are written at the API layer with IP, user agent and session, and secrets are redacted with a `snapshot(secret_fields=)` helper.
+- **Audit log:** mirror sharpstack's `audit_logs`. Rows are written at the API layer with IP, user agent and session (`app/api/_audit.py`); no secret ever goes into one.
 - **Alerts:** a dedup key and a topic with supersede and withdraw semantics, as in sharpstack's notification outbox.
 
 ## Deliberate differences from sharpstack
@@ -93,4 +93,4 @@ Import direction: `api → jobs, services, drivers, schemas, models`; `jobs → 
 
 ## Testing
 
-Unit tests need no network. The intent builder is tested from a real NetBox GraphQL snapshot (`tests/fixtures/netbox/`). When the query or the seed changes, re-capture it from the dev NetBox (see the plugin README) instead of editing the JSON by hand. The same goes for the RouterOS capture (`tests/fixtures/routeros/`), taken from the CHR lab with `capture.py` after a render change. Tests that touch the database use the real Postgres from `docker compose`, never a mocked DB layer, as in sharpstack. Driver tests use golden files rendered from NetBox fixtures. The first goldens came from the EVPN doc's examples, reordered to the builder's canonical order (the leaf's bonds by name). `tests/integration/` runs against live NetBox and the containerlab or nested Proxmox lab, and is marked `integration`: a plain `pytest` skips it, `pytest -m integration tests/integration` runs it.
+Unit tests need no network. The intent builder is tested from a real NetBox GraphQL snapshot (`tests/fixtures/netbox/`). When the query or the seed changes, re-capture it from the dev NetBox (see the plugin README) instead of editing the JSON by hand. The same goes for the RouterOS capture (`tests/fixtures/routeros/`), taken from the CHR lab with `capture.py` after a render change. Tests that touch the database use the real Postgres from `docker compose`, never a mocked DB layer, as in sharpstack. Driver tests use golden files rendered from NetBox fixtures. The goldens follow the network doc's examples, reordered to the builder's canonical order (the leaf's bonds by name). `tests/integration/` runs against live NetBox and the containerlab or nested Proxmox lab, and is marked `integration`: a plain `pytest` skips it, `pytest -m integration tests/integration` runs it.

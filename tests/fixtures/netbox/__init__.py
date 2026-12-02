@@ -1,6 +1,6 @@
 """NetBox GraphQL snapshots: the `data` of app.services.netbox.INTENT_QUERY, captured from a real NetBox.
 
-example_network.json is the EVPN doc's example, seeded into NetBox 4.7.5 with the plugin by
+example_network.json is the network doc's example (docs/network/public-vlan-vrrp.md), seeded into NetBox 4.7.5 with the plugin by
 netbox-plugin/testing/seed_example_network.py and captured with `python -m tests.fixtures.netbox.capture`.
 """
 

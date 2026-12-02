@@ -122,7 +122,7 @@ Through the `sharpwire-node` helper:
 - a file that can't be written fails the attempt without reloading anything, and is retried until it can be;
 - once every file is back, failed reloads (`ifreload`, sysctl, FRR) are retried for 5 attempts in all. Then the restore stops, recorded as incomplete, and the marker goes: what's left is the controller's alert and a reboot, which starts from the restored files. An FRR that's enabled but stopped (the bad config can leave it failed) is started.
 
-**Known limit:** a sysctl key the bad `90-sdn.conf` set, and the snapshot's doesn't mention, stays set after a restore, at boot too. That matters once node apply exists (step 6), which is when it gets fixed.
+**Known limit:** a sysctl key the bad `90-sdn.conf` set, and the snapshot's doesn't mention, stays set after a restore, at boot too. That matters once node apply exists (after v1), which is when it gets fixed.
 
 The boot-time restore matters because a node that loses corosync while running HA resources fences itself and reboots, and a transient timer doesn't survive that. `sharpwire-restore.service` was tested through a reboot and a hard power-off (`spikes/node-linux/`):
 - `DefaultDependencies=no`, `RequiresMountsFor=/var/lib/sharpwire`, `ConditionPathExists=/var/lib/sharpwire/armed`, `WantedBy=sysinit.target`;

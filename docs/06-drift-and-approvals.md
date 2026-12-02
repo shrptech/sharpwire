@@ -8,7 +8,9 @@ Any non-empty plan means a target differs from NetBox. sharpwire never fixes tha
 
 Plans are built two ways:
 - **every 5 minutes**, for every managed target;
-- **on NetBox changes**, through event rules calling sharpwire's webhook (`POST /hooks/netbox`, signed with a shared secret). A change queues one reconcile of the whole fabric 10 seconds out, which the changes that follow join: every plan reads the whole intent anyway. The rules ignore sharpwire's own NetBox user.
+- **on NetBox changes**, through event rules calling sharpwire's webhook (`POST /hooks/netbox`, signed with a shared secret). A change queues one reconcile of the whole fabric 10 seconds out, which the changes that follow join: every plan reads the whole intent anyway.
+
+**NetBox setup, by hand:** a webhook to `PUBLIC_URL/hooks/netbox`, method POST, with `NETBOX_WEBHOOK_SECRET` as its secret (NetBox signs the body with HMAC-SHA512 in `X-Hook-Signature`), and an event rule on create, update and delete of devices, interfaces, cables, VLANs, VLAN groups, prefixes, IP addresses, FHRP groups and their assignments, calling it. The body is capped at 1 MiB. Until the rule exists, the 5-minute reconcile is the only trigger. sharpwire only reads NetBox in v1, so its own changes can't trigger it.
 
 Both are the same job (`app/jobs/reconcile.py`), run by the worker (`app/jobs/worker.py`), which is also the scheduler. It builds the intent once, syncs the targets, then reads and plans each managed target in turn. A target that can't be read, or whose plan fails for any reason, gets an alert and doesn't stop the others. Only one reconcile runs at a time (a session-level advisory lock), and it reads NetBox once it holds the lock, so with several workers the last run to finish has the newest intent. A managed target nothing has planned for three intervals is overdue, counted from when it last became managed and present, so a device that comes back isn't overdue at once.
 

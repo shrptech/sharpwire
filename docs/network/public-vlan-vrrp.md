@@ -24,7 +24,8 @@ The examples use documentation prefixes. Items marked **(verify)** come from doc
 | VLAN 200 | 198.51.100.0/26 + 2001:db8:70:200::/64 | Gateway `.1`/`::1`, VRRP only: the cores have no address of their own. MTU 1500 |
 | VRRP IDs | mgmt IPv6 10; public IPv4 1, IPv6 2 | One FHRP group per family in NetBox. A VRID only has to be unique within its VLAN |
 | Core loopbacks | 2001:db8:ff::/64 | Core A `::1`, core B `::2`, /128 on `lo` |
-| Core link | direct cable, plus VLAN 4000 over the leafs | iBGP. VLAN 4000 is the backup path, L2 only on the leafs |
+| Core link, direct | 2001:db8:10:1::/64 | A cable between `sfp-sfpplus4` on each core; core A `::/127`, core B `::1/127` |
+| Core link, VLAN 4000 | 2001:db8:10::/64 | Over the leafs, L2 only there: the backup path. Core A `::/127`, core B `::1/127` |
 | VRRP priority | core A 200, core B 100 | |
 
 Each subnet spends one address on the gateway: the cores' own IPv4 addresses are link-local. VLANs 101, 102 and 310 are reserved for phase 2.
@@ -81,6 +82,7 @@ Core A:
 ```
 /interface ethernet
 set sfp-sfpplus1,sfp-sfpplus2 l2mtu=9500 mtu=9216
+set sfp-sfpplus4 l2mtu=9500 mtu=9216 comment=core-b-sfp-sfpplus4
 
 /interface bonding
 add name=bonding1 slaves=sfp-sfpplus1,sfp-sfpplus2 mode=802.3ad lacp-rate=1sec transmit-hash-policy=layer-3-and-4 mtu=9216
@@ -103,15 +105,17 @@ add name=vrrp200-v4 interface=vlan200 vrid=1  version=3 v3-protocol=ipv4 priorit
 add name=vrrp200-v6 interface=vlan200 vrid=2  version=3 v3-protocol=ipv6 priority=200 interval=1s preemption-mode=no
 
 /ipv6 address
-add address=2001:db8:ff::1/128      interface=lo         advertise=no
-add address=2001:db8:100::1/64      interface=vrrp10-v6  advertise=no
-add address=2001:db8:70:200::1/64   interface=vrrp200-v6 advertise=no
+add address=2001:db8:ff::1/128      interface=lo          advertise=no
+add address=2001:db8:10:1::/127     interface=sfp-sfpplus4 advertise=no
+add address=2001:db8:10::/127       interface=vlan4000    advertise=no
+add address=2001:db8:100::1/64      interface=vrrp10-v6   advertise=no
+add address=2001:db8:70:200::1/64   interface=vrrp200-v6  advertise=no
 /ip address
 add address=169.254.100.1/32 interface=vlan200
 add address=198.51.100.1/26 interface=vrrp200-v4
 ```
 
-Core B has loopback `::2`, `169.254.100.2/32` on VLAN 200 and `priority=100`. The virtual addresses are the same on both.
+Core B has loopback `::2`, `::1/127` on both core links, `169.254.100.2/32` on VLAN 200 and `priority=100`. The virtual addresses are the same on both.
 
 - **VLANs sit on a bridge over the bond,** which L3 hardware offload needs (CCR2116, on and in use).
 - **Each core has a loopback** on `lo`, a /128 shared over iBGP. It's the core's management address: it doesn't depend on one link.
@@ -130,7 +134,7 @@ Done by hand on the cores, outside what sharpwire renders (BGP until [build step
 - **Replies may arrive at the core that isn't master.** Each core's forward filter lets traffic from its uplink to a VRRP VLAN cross to the other core, over both core links, and the other core filters it.
 - **Upstream:** eBGP announcing the public ranges.
 - **iBGP between the cores,** carrying at least the defaults and the connected public subnets. VRRP doesn't know whether the master has a working upstream, so the master must be able to forward through the other core.
-- **A direct link between the cores for that iBGP,** rather than a VLAN over the leafs. A core that loses its bond keeps announcing the ranges upstream, and must reach the other core by a path that didn't fail with it. VLAN 4000 over the leafs is the second path, for when the cable fails.
+- **A direct link between the cores for that iBGP,** rather than a VLAN over the leafs. sharpwire renders the link itself (the port and its /127, and VLAN 4000 with its /127); the BGP sessions over it are by hand until build step 6. A core that loses its bond keeps announcing the ranges upstream, and must reach the other core by a path that didn't fail with it. VLAN 4000 over the leafs is the second path, for when the cable fails.
 - **One iBGP session per core link, with equal preference.** Don't prefer one with local-pref: each core would prefer the other's upstream routes over its own, withdraw its own, and could oscillate. Two sessions share routes over both links.
 - **`local.address` on every BGP connection.** Without it, RouterOS picks the source itself, and picks again when any address is added. Adding a loopback moved an unpinned iBGP session to the new address, and it was down for 48 s until the address was removed. An upstream session would fail the same way at its next restart. Pin first, then add addresses. Pinning to the address in use reset no session.
 
@@ -277,4 +281,4 @@ Failover tests: pull a bond member, reboot a leaf, power off the master (and bri
 ## Open questions
 
 - Is the cores' CPU enough for public traffic that isn't offloaded?
-- Failover hasn't been tested: VRRP, either core link, a node's bond legs, the loopbacks.
+- Failover hasn't been tested on hardware: VRRP (tested on a CHR pair), either core link, a node's bond legs, the loopbacks.

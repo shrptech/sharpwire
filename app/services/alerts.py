@@ -10,6 +10,10 @@ Topics used:
 - `target:<name>:drift`, keyed by plan hash: the target differs from NetBox;
 - `target:<name>:read`: the target couldn't be read or planned;
 - `target:<name>:overdue`: no successful reconcile for a while;
+- `target:<name>:apply`, keyed by run: an apply rolled back, failed to roll back or was interrupted (critical),
+  withdrawn when the run is settled or a later run is kept;
+- `target:<name>:apply-refused`: an apply was refused, before or after its run started;
+- `fabric:<check>`, keyed by message: a check against live state fails;
 - `netbox:read`: the intent couldn't be built.
 """
 

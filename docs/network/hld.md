@@ -82,4 +82,4 @@ In v1 the targets are the cores and leafs, over RouterOS REST. The PVE API and S
 | No VRRP preemption | A returning core doesn't take traffic before its upstream is up |
 | MikroTik first, Proxmox later | Getting config from NetBox to the MikroTik devices is the goal of phase 1 |
 
-**What it costs compared with EVPN:** all routed traffic goes through one core instead of spreading over nodes and cores, failover takes about 3.6 s instead of under 1 s, each IPv4 subnet spends three addresses on gateways, and customers share real L2 segments.
+**What it costs compared with EVPN:** all routed traffic goes through one core instead of spreading over nodes and cores, and failover takes about 3.6 s instead of under 1 s. Each subnet spends one address on its gateway, as with EVPN: the cores' own IPv4 addresses are link-local.

@@ -52,6 +52,6 @@ Deliberate differences:
 
 ## Deployment
 
-sharpwire runs as its own compose project with its own Postgres, behind the same outer TLS proxy as sharpstack. Its container network must be IPv6-enabled, because every target's mgmt address is IPv6.
+sharpwire is to run as its own compose project (not built yet) with its own Postgres, behind the same outer TLS proxy as sharpstack. Its container network must be IPv6-enabled, because every target's mgmt address is IPv6.
 
 Phase 2 (sharpstack's VPC model) is in [later](later.md#sharpstacks-vpc-model).

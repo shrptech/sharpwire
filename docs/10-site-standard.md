@@ -4,7 +4,7 @@ Dec 2, 2026 · Draft
 
 How a site is built, named and secured, as the first rack was built by hand. sharpwire renders and validates against this: every rule here becomes a named rule in the [intent model](02-intent-model.md#rules) or a check in [validation](03-pipeline-and-validation.md#validation) when the code covers it. Until then it is the standard for hand changes too.
 
-Names use `<site>` for the site's slug (for example `s1`), `<vid>` for a VLAN ID and `<n>` for a number. Addresses here are documentation examples.
+Names use `<site>` for the site's slug (for example `s1`), `<vid>` for a VLAN ID and `<n>` for a number. Addresses here are documentation examples, apart from the public resolvers and time servers under [services](#services).
 
 ## Devices
 
@@ -54,7 +54,7 @@ A device's comment is the NetBox description, with ` [sharpwire]` after it on ro
 | Physical port | The far end of its cable: `<device>-<port>`. A port without a cable has its NetBox description, or none: a power-only port is described by what it powers from (`power-psu`) |
 | Bond, and its bridge port | The far end: `<device>-<bond>`. A bond to a leaf pair is `<site>-leaf1-leaf2` |
 | Bridge | `bridge` |
-| VLAN interface, bridge VLAN row, address | The network's name |
+| VLAN interface, bridge VLAN row, address | The network's name. A virtual address carries its FHRP group's name, a core's `1-4094` row its bridge's, the leafs' range row the VLAN group's |
 | VRRP interface, and the NetBox FHRP group | `vlan<vid>-<network>-v<4\|6>` |
 | Static route | `<destination>-via-<next device>`, `<destination>-blackhole`, `default-via-<next>` |
 | BGP connection (its name) | iBGP `<peer>-<path>` (`s1-core2-vlan4000`, `s1-core2-direct`); upstream `<provider>-<circuit>-ipv4\|ipv6` |

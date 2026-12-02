@@ -6,9 +6,11 @@ Dec 1, 2026 · Draft
 
 The web UI logs in through Kanidm OIDC with PKCE, using a port of sharpstack's `app/services/oidc.py` (`app/services/oidc.py`, routes in `app/api/auth.py`). It handles ES256, Kanidm's default, and RS256, derives the algorithm from the key and never from the token, and pins the discovery endpoints on first use. In v1 there is a single role: members of the Kanidm group `sharpwire` (`OIDC_GROUP`), read from the groups claim (Kanidm's SPN, `sharpwire@<domain>`, or the bare name), can see everything and approve plans. Separate roles come [later](later.md#overrides-and-roles).
 
-- **Kanidm client:** a confidential OAuth2 client with PKCE, redirect URI `PUBLIC_URL/auth/callback`, scopes `openid profile groups`. Settings: `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (a secret file in production), `PUBLIC_URL`.
-- **Login:** `/login` keeps the PKCE verifier and nonce in `login_states` across the redirect, used once and within 10 minutes. The callback checks state, PKCE, signature, issuer, audience, expiry and nonce, then the group; only a path on sharpwire is a valid place to return to.
-- **Sessions** are server-side (`user_sessions`), `SESSION_HOURS` long (12). The cookie holds a random token, HttpOnly, SameSite=Lax and Secure behind HTTPS, and only its hash is stored. Every change also needs the session's CSRF token (`X-CSRF-Token`, or a form's `csrf_token`). Logins and logouts are in the audit log.
+- **Kanidm client:** a confidential OAuth2 client (PKCE is on by default), with redirect URL `PUBLIC_URL/auth/callback` and a scope map giving the group `sharpwire` the scopes `openid profile groups`. With the `kanidm` CLI: `kanidm system oauth2 create sharpwire "sharpwire" <PUBLIC_URL>`, `kanidm system oauth2 add-redirect-url sharpwire <PUBLIC_URL>/auth/callback`, `kanidm system oauth2 update-scope-map sharpwire sharpwire openid profile groups`, then `kanidm system oauth2 show-basic-secret sharpwire` for the secret (check the commands against the Kanidm version in use). `OIDC_ISSUER` is `https://<kanidm>/oauth2/openid/<client>`.
+- **Settings:** `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (a secret file in production), `PUBLIC_URL` (https, or http on localhost for development; the app refuses anything else), `TRUSTED_PROXIES`.
+- **Login:** `/login` keeps the PKCE verifier and nonce in `login_states` across the redirect, used once and within 10 minutes, and sets a short-lived cookie whose hash is on that row: only the browser that started a login can finish it. At most 1000 logins are in flight; the worker deletes stale ones. The callback checks state, the browser, PKCE, signature, issuer, audience, expiry, nonce and `sub`, then the group; only a path on sharpwire is a valid place to return to. A refused login is logged and audited.
+- **Sessions** are server-side (`user_sessions`), `SESSION_HOURS` long (12). The cookie holds a random token, HttpOnly, SameSite=Lax and Secure behind HTTPS, and only its hash is stored. A new login ends the session it replaces; the worker deletes expired ones. To end someone's sessions at once (they left the group, say): `DELETE FROM user_sessions WHERE name = '<name>'`. Every change also needs the session's CSRF token (`X-CSRF-Token`, or a form's `csrf_token`). Logins and logouts are in the audit log.
+- **Responses:** a Content-Security-Policy with no scripts and no framing, `Cache-Control: no-store` on everything but the stylesheet, and HSTS behind HTTPS. The proxy in front must set `X-Real-IP`; it's believed only from `TRUSTED_PROXIES`.
 - Tests stand in for Kanidm (`tests/api/test_login.py`); the real client is registered at deploy.
 
 ## Credentials
@@ -33,7 +35,8 @@ v1 stores alerts in an `alerts` table and shows them in the UI. The JSON API ser
 
 | Event | Severity |
 | --- | --- |
-| Rollout failed, rollback fired, run interrupted | critical |
+| Rollout failed, rollback fired, run interrupted (topic `target:<name>:apply`, withdrawn when the run is settled or a later run is kept) | critical |
+| An apply refused, before or after its run started (topic `target:<name>:apply-refused`) | warning |
 | Reconcile overdue for a target | critical |
 | A target differs from NetBox | warning |
 | A target can't be read or planned, or NetBox can't be read | warning |
@@ -43,6 +46,6 @@ v1 stores alerts in an `alerts` table and shows them in the UI. The JSON API ser
 
 ## Audit log
 
-The audit log mirrors sharpstack's `audit_logs`, without tenants: rows written at the API layer with the person's Kanidm name, IP (`X-Real-IP` from the proxy in front), user agent and session. It records every approval, rejection and apply request, with the plan as it was shown (diff, hash, warnings). What an apply did, with its log, the export taken before it, the rows it removed and health before and after, is in its run (`GET /api/runs`). Entries are never changed or deleted.
+The audit log mirrors sharpstack's `audit_logs`, without tenants: rows written at the API layer with the person's Kanidm name and subject (`actor_subject`, stable when a name changes), IP (`X-Real-IP` from a trusted proxy), user agent and session. It records every login, refused login and logout, approval, rejection, apply request, alert acknowledgement and settled run, with the plan as it was shown (diff, hash, warnings). What an apply did, with its log, the export taken before it, the rows it removed and health before and after, is in its run (`GET /api/runs`). Entries are never changed or deleted.
 
 **Changes need a person.** The API token only reads. Approving, rejecting and applying (`POST /api/plans/{id}/approve`, `/reject`, `/apply`) need a person logged in through Kanidm, and are refused with `login_required` otherwise.

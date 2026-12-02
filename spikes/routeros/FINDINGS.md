@@ -7,7 +7,7 @@ Nov 20, 2026. **RouterOS 7.25.1** (newest stable; long-term is 7.24.6), CHR arm6
 | Q | Verdict | Consequence |
 | --- | --- | --- |
 | 1 REST basics | confirmed, with caveats | See REST below |
-| 2 Policies | **refuted** | Minimal set is `read,write,api,rest-api`. `policy` and `test` aren't needed |
+| 2 Policies | **refuted** | Minimal set is `read,write,api,rest-api`. `policy` isn't needed; `test` is, for health-check pings (see 2026-12-02) |
 | 3 Armed rollback | confirmed | Fires, tolerates a failed op, disarms, survives a reboot, with one gap (missed one-shots). `/export` works over REST |
 | 4 BGP | confirmed | `/routing/bgp/instance` exists. A prefix listener accepts several peers with the same AS. All property names in the docs are valid |
 | 5 Filter rules | partly | Order is exposed via `.nextid`. `comment` isn't unique |
@@ -86,7 +86,7 @@ Live JSON:
 
 Note `use-bfd` reads back as `"true"` after being written as `"yes"`: the diff must normalize booleans.
 
-## Recommended doc changes
+## Recommended doc changes (historical: these refer to the EVPN design, before Dec 1, 2026)
 
 - **04, "Rollback support":** policies `read,write,api,rest-api` (+`sensitive`); drop `policy`. Built-in groups are `read`, `write`, `full`.
 - **04, object identity:** filter rules by chain + a sharpwire comment, order from `.nextid`, uniqueness enforced by the driver; BGP sessions by `remote.address`; resolve `.id` per request; delete in dependency order; missing field = default; normalize booleans.

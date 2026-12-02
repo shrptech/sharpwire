@@ -11,7 +11,7 @@ There is no third place. If a value isn't in the mapping or the rules below, it 
 
 The intent builder reads NetBox via GraphQL into the vendor-neutral model in `app/intent/models.py`. `app/services/netbox.py` reads a snapshot, one list per kind of object, page by page. `app/intent/builder.py` turns it into the model without any other input. The lists are separate requests, so an edit made while they're read can land between them; a plan's stale check catches that.
 
-- **The fabric is what's tagged `sharpwire-managed`** ([sharpstack integration](09-sharpstack-integration.md#ownership)): devices, VLANs, VLAN groups, prefixes and FHRP groups. Of devices, VLANs and prefixes, only the active ones count. A VLAN is matched by its NetBox object, not its VID, so an interface on another site's VLAN 200 is reported, not mistaken for the public one.
+- **The fabric is what's tagged `sharpwire-managed`** ([sharpstack integration](09-sharpstack-integration.md#ownership)): devices, VLANs, VLAN groups, prefixes and FHRP groups. Of VLANs and prefixes, only the active ones count. Only active cores and leafs are planned; a node of any status (planned, offline, decommissioning) is still the far end of its leaf bonds. A VLAN is matched by its NetBox object, not its VID, so an interface on another site's VLAN 200 is reported, not mistaken for the public one.
 - **Addresses:** only active IP addresses count, and an interface has at most one per family. A second active address is reported, never silently picked. Virtual addresses belong to FHRP groups, not interfaces.
 - **Bond peers** follow the members' cable paths (`connected_endpoints`), through patch panels.
 - **Every active fabric device is in the model,** managed or not, so validation sees the whole pair. The `sharpwire_managed` custom field is read into the model as `managed`: what sharpwire may change. Nodes are in it only as the far end of leaf bonds.
@@ -19,7 +19,7 @@ The intent builder reads NetBox via GraphQL into the vendor-neutral model in `ap
 - **Order:** it sorts what it builds (by natural name, VLAN ID, and addresses IPv6 first), so the same NetBox data always renders the same config.
 - **Platform:** the driver is chosen by the device's NetBox platform (`routeros`, `proxmox`), and the builder rejects a device whose role and platform don't match.
 
-The NetBox token needs view permission on devices, interfaces, device roles, platforms, cables, VLANs, VLAN groups, prefixes, IP addresses, FHRP groups and their assignments, IPAM roles and tags. NetBox hides what a token can't view instead of failing, so a missing permission shows up as missing objects.
+The NetBox token needs view permission on devices, interfaces, device roles, platforms, cables, VLANs, VLAN groups, prefixes, IP addresses, FHRP groups and their assignments, IPAM roles and tags, and on the changelog (core object changes), for the position each plan records. Without the changelog, plans record none, silently. NetBox hides what a token can't view instead of failing, so a missing permission shows up as missing objects.
 
 ## NetBox mapping
 
@@ -33,14 +33,14 @@ The NetBox token needs view permission on devices, interfaces, device roles, pla
 | Public subnets | The active `ipam.Prefix`es assigned to a public VLAN, at most one per family. No VRF |
 | Public ranges | `ipam.Prefix` with role `public`, which contain the subnets. Subnets don't have the role |
 | Device kind | Device role `core`, `leaf` or `pve-node` |
-| Physical port: name, MTU | `dcim.Interface` name and `mtu`, plus custom field `l2mtu` |
+| Physical port: name, MTU, enabled | `dcim.Interface` name, `mtu` and `enabled`, plus custom field `l2mtu`. A port NetBox has disabled is rendered `disabled=yes` |
 | Bond (LAG) | `dcim.Interface` of type LAG; members are the interfaces whose `lag` is set to it; `mtu`; `mode=tagged` with the mgmt VLAN, and on core bonds and the peer-link the core link VLAN, in `tagged_vlans`, and no untagged VLAN. Every fabric bond also carries the whole public range (a [rule](#routeros)), so public VLANs aren't listed on it |
 | Bond peer | The device at the far end of the members' cables |
 | MLAG id | Interface custom field `mlag_id`, on MLAG bonds only |
 | Leaf bridge, mgmt interface | `dcim.Interface` of type bridge; a virtual interface with the bridge as parent and the mgmt VLAN as untagged VLAN |
 | Core VLAN interface (`vlan10`, `vlan200`) | Virtual `dcim.Interface` with the core's bridge as parent, its VLAN as untagged VLAN, `mtu`, and the IP addresses assigned to it, if any. Mgmt has none: only the virtual address |
 | Core bridge | `dcim.Interface` of type bridge; the LAG's `bridge` is set to it |
-| Core loopback | The IPv6 /128 `ipam.IPAddress` with role `loopback` on the virtual interface `lo`, which is the device's primary IPv6 and the address sharpwire connects to |
+| Core loopback | The IPv6 /128 `ipam.IPAddress` with role `loopback` on the virtual interface `lo` (an address elsewhere is refused), which is the device's primary IPv6 and the address sharpwire connects to |
 | Loopback prefix | The one `ipam.Prefix` with role `loopback` tagged `sharpwire-managed`, which holds the cores' loopbacks |
 | Addresses in use | Every `ipam.IPAddress` in the public ranges (GraphQL `parent` filter), other than the FHRP groups' virtual addresses: VMs and reservations, for the in-use guard. Read after the ranges |
 | Core IPv4 VRRP source | The link-local /32 `ipam.IPAddress` on the core's VLAN interface, one per core and VLAN with an IPv4 subnet |
