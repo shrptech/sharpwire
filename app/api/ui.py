@@ -129,7 +129,10 @@ async def run_page(request: Request, session: Session, run_id: uuid.UUID) -> Res
         return RedirectResponse("/", status_code=303)
     target = await session.get(Target, run.target_id)
     names = sorted(set(run.baseline) | set(run.health))
-    checks = [_check(n, run.baseline.get(n, "-"), run.health.get(n, "-"), bool(run.health)) for n in names]
+    checks = [
+        _check(n, run.baseline.get(n, "-"), run.health.get(n, "-"), bool(run.health), run.health_seconds or 0)
+        for n in names
+    ]
     removed = json.dumps(run.removed_rows, indent=2) if run.removed_rows else ""
     return await _page(
         request,
@@ -144,16 +147,15 @@ async def run_page(request: Request, session: Session, run_id: uuid.UUID) -> Res
     )
 
 
-def _check(name: str, before: str, after: str, measured: bool) -> dict[str, Any]:
+def _check(name: str, before: str, after: str, measured: bool, elapsed: int) -> dict[str, Any]:
     """A health check's row, marked when the apply's own rule (the driver's `regressions`) calls it worse than
-    before: a BGP session whose uptime grew didn't change, and neither did a VRRP that switched master and backup.
-    The run doesn't keep how long passed between the two readings, so only an uptime that shrank is a restart here.
-    """
+    before: a BGP session whose uptime grew by the time that passed didn't change, and neither did a VRRP that
+    switched master and backup."""
 
     def show(value: str) -> str:
         return f"up, {value.split()[1]} s" if value.startswith("up ") else value
 
-    changed = measured and bool(regressions({name: before}, {name: after}, 0))
+    changed = measured and bool(regressions({name: before}, {name: after}, elapsed))
     return {"name": name, "before": show(before), "after": show(after), "changed": changed}
 
 

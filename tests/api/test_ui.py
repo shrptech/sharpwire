@@ -144,15 +144,18 @@ async def test_the_stylesheet_is_served(browser: httpx.AsyncClient) -> None:
 def test_a_bgp_session_that_stayed_up_isnt_marked_as_changed() -> None:
     from app.api.ui import _check
 
-    assert _check("bgp x", "up 3600", "up 3840", True) == {
+    assert _check("bgp x", "up 3600", "up 3840", True, 240) == {
         "name": "bgp x",
         "before": "up, 3600 s",
         "after": "up, 3840 s",
         "changed": False,
     }
-    assert _check("bgp x", "up 3600", "up 10", True)["changed"]
-    assert _check("bgp x", "up 3600", "down", True)["changed"]
-    assert not _check("ping a", "ok", "ok", True)["changed"]
+    assert _check("bgp x", "up 3600", "up 10", True, 240)["changed"]
+    assert _check("bgp x", "up 3600", "down", True, 240)["changed"]
+    assert not _check("ping a", "ok", "ok", True, 240)["changed"]
+    # Up all along by the uptime, but not by the time that passed: it restarted during the apply.
+    assert _check("bgp x", "up 10", "up 12", True, 200)["changed"]
+    assert not _check("bgp x", "up 10", "up 12", True, 2)["changed"]
 
 
 def test_health_rows_are_marked_by_the_applys_own_rule() -> None:
@@ -172,11 +175,11 @@ def test_health_rows_are_marked_by_the_applys_own_rule() -> None:
     ]
     for name, before, after in cases:
         expected = bool(regressions({name: before}, {name: after}, 0))
-        assert _check(name, before, after, True)["changed"] is expected, (name, before, after)
-    marked = [(before, after) for name, before, after in cases if _check(name, before, after, True)["changed"]]
+        assert _check(name, before, after, True, 0)["changed"] is expected, (name, before, after)
+    marked = [(before, after) for name, before, after in cases if _check(name, before, after, True, 0)["changed"]]
     assert marked == [("up 3600", "up 3000"), ("master", "init"), ("ok", "no reply"), ("ok", "-")]
     # A run that never got to its health checks marks nothing.
-    assert not _check("ping a", "ok", "-", False)["changed"]
+    assert not _check("ping a", "ok", "-", False, 0)["changed"]
 
 
 async def test_a_form_posted_without_a_session_goes_to_login_and_back_to_its_page(

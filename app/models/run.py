@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text, text
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -37,6 +37,8 @@ class Run(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     )
     baseline: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'"))
     health: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'"))
+    # Seconds from arming to the `health` reading, so the run page can apply the driver's own `regressions` rule.
+    health_seconds: Mapped[int | None] = mapped_column(Integer)
     # Who asked for the apply: the plan's `apply_requested_by`, a person logged in through Kanidm.
     requested_by: Mapped[str | None] = mapped_column(String)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

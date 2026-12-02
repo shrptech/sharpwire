@@ -305,6 +305,7 @@ async def _engine(
         "removed_rows": result.removed_rows,
         "baseline": result.baseline,
         "health": result.health,
+        "health_seconds": result.health_seconds,
     }
     return result.status, result.detail, record
 

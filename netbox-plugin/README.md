@@ -68,7 +68,6 @@ NETBOX_URL=http://127.0.0.1:8765 NETBOX_TOKEN=nbt_... NETBOX_SEEDED_EXAMPLE=1 uv
 The seed refuses a NetBox that already has devices, and one without `DEVELOPER = True`: it creates `admin`/`admin`.
 
 `test_graphql.py` also validates every GraphQL query the controller sends (`app/services/netbox.py`) against
-NetBox's schema. It needs the controller's Python (3.14), as CI uses: `uv sync --python 3.14`. On an older one that
-test is skipped.
+NetBox's schema. It needs the controller's Python (3.14), which `.python-version` pins, as CI does.
 
 Lint with the repo's ruff config: `uv run --project .. ruff check . && uv run --project .. ruff format --check .`

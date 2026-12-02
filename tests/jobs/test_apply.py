@@ -109,6 +109,7 @@ async def test_an_approved_plan_is_applied_and_kept(session_factory: async_sessi
     assert row(fabric.core_a.state, "interface/vrrp", name="vrrp200-v4")["priority"] == "200"
     assert await plan_status(session_factory, plan) == "applied"
     assert run.export and run.baseline and run.health and run.finished_at is not None
+    assert run.health_seconds is not None and run.health_seconds >= 15  # read after SETTLE
     async with session_factory() as s:
         jobs = list(await s.scalars(select(Job.kind).where(Job.status == "queued")))
     assert jobs == ["reconcile"]

@@ -138,6 +138,8 @@ class ApplyResult:
     removed_rows: dict[str, list[dict[str, str]]] = field(default_factory=dict)
     baseline: dict[str, str] = field(default_factory=dict)
     health: dict[str, str] = field(default_factory=dict)
+    # Seconds from arming to the last health reading: what `regressions` allowed a BGP uptime to have grown by.
+    health_seconds: int | None = None
 
 
 class _Abort(Exception):
@@ -434,7 +436,8 @@ class Apply:
         await self.clock.sleep(SETTLE.total_seconds())
         while True:
             r.health = await health(self.device, self.spec)
-            bad = regressions(r.baseline, r.health, self.clock.now() - started)
+            r.health_seconds = int(self.clock.now() - started)
+            bad = regressions(r.baseline, r.health, r.health_seconds)
             if not bad:
                 self.note("healthy")
                 return
