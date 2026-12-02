@@ -1,5 +1,6 @@
 """The apply job and crash recovery, on the test database, against in-memory devices (tests/drivers/routeros_fake.py)."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -305,7 +306,7 @@ async def test_an_interrupted_run_whose_rollback_is_still_armed(
 ) -> None:
     fabric = Fabric()
     _, plan, run = await stuck_run(session_factory, fabric)
-    name = apply_job.run_name(run)
+    name = apply_job.run_name(run.id)
     device = fabric.core_a
     await device.add("system/script", {"name": script_name(name), "source": ""})
     for scheduler in scheduler_names(name):
@@ -324,7 +325,7 @@ async def test_an_interrupted_run_whose_rollback_is_still_armed(
 async def test_an_interrupted_run_whose_rollback_fired(session_factory: async_sessionmaker[AsyncSession]) -> None:
     fabric = Fabric()
     _, plan, run = await stuck_run(session_factory, fabric)
-    await fabric.core_a.add("system/script", {"name": script_name(apply_job.run_name(run)), "comment": FIRED})
+    await fabric.core_a.add("system/script", {"name": script_name(apply_job.run_name(run.id)), "comment": FIRED})
 
     assert await apply_job.recover(session_factory, fabric.sources()) == 1
 
@@ -347,7 +348,7 @@ async def test_a_fired_rollback_that_left_the_device_otherwise_says_so(
     fabric = Fabric()
     _, _, run = await stuck_run(session_factory, fabric)
     row(fabric.core_a.state, "interface/vrrp", name="vrrp200-v4")["priority"] = "200"
-    await fabric.core_a.add("system/script", {"name": script_name(apply_job.run_name(run)), "comment": FIRED})
+    await fabric.core_a.add("system/script", {"name": script_name(apply_job.run_name(run.id)), "comment": FIRED})
 
     await apply_job.recover(session_factory, fabric.sources())
 
@@ -356,7 +357,7 @@ async def test_a_fired_rollback_that_left_the_device_otherwise_says_so(
         "The worker stopped during the apply. Its rollback fired, but the device isn't as it was before the plan. "
         "Check the device now."
     )
-    assert [r["name"] for r in fabric.core_a.state["system/script"]] == [script_name(apply_job.run_name(run))]
+    assert [r["name"] for r in fabric.core_a.state["system/script"]] == [script_name(apply_job.run_name(run.id))]
 
 
 async def test_a_run_whose_lock_is_held_is_still_running_and_left_alone(
@@ -506,7 +507,7 @@ async def test_a_run_isnt_settled_while_its_rollback_is_still_armed(
     # The worker died after writing the change: core-a reads as NetBox says, and reverts at T+N or at its next boot.
     fabric = Fabric()
     _, _, run = await stuck_run(session_factory, fabric)
-    name = apply_job.run_name(run)
+    name = apply_job.run_name(run.id)
     device = fabric.core_a
     row(device.state, "interface/vrrp", name="vrrp200-v4")["priority"] = "200"
     await device.add("system/script", {"name": script_name(name), "source": ""})
@@ -646,3 +647,114 @@ async def test_a_refusal_has_its_own_alert_and_goes_once_an_apply_starts(
     assert run.status == "kept", run.log
     async with session_factory() as s:
         assert await alerts.open_alerts(s, "target:core-a:apply") == []
+
+
+def make_master(fabric: Fabric, name: str) -> None:
+    """One core master of every gateway and the other backup, as after a failover."""
+    for core in NETWORK.cores:
+        for r in fabric.devices[core.name].state["interface/vrrp"]:
+            r.pop("master", None)
+            r.pop("backup", None)
+            r["master" if core.name == name else "backup"] = "true"
+
+
+async def test_a_warning_the_plan_didnt_show_refuses_the_apply_once(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    # Planned and approved while core-a was backup: its plan had no advice about the order. Then the gateways fail
+    # over to core-a. The ops and the device's config are the same, so the plan isn't stale.
+    fabric = Fabric()
+    make_master(fabric, "core-b")
+    target, plan = await approved(session_factory, fabric)
+    async with session_factory() as s:
+        stored = await s.get(Plan, plan.id)
+        assert stored is not None and [w["code"] for w in stored.warnings] == ["gateway_moves"]
+    make_master(fabric, "core-a")
+
+    run = await apply(session_factory, fabric, target, plan)
+
+    order = "core-a: apply core-b's plan first (core-a is master of vrrp200-v4 now), then this one."
+    assert run.status == "refused"
+    assert run.detail == (
+        f"Nothing was changed: the plan has a warning it didn't show before: {order} "
+        "Read it on the plan's page, then apply the plan again."
+    )
+    assert fabric.core_a.writes == []
+    # The plan shows the warning now, and is still approved: applying it again goes ahead.
+    async with session_factory() as s:
+        stored = await s.get(Plan, plan.id)
+        assert stored is not None and stored.status == "approved"
+        assert [w["message"] for w in stored.warnings if w["code"] == "core_order"] == [order]
+    again = await apply(session_factory, fabric, target, plan)
+    assert again.status == "kept", again.log
+
+
+async def test_an_interrupted_run_on_a_device_that_cant_be_read_says_so(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fabric = Fabric()
+    _, plan, run = await stuck_run(session_factory, fabric)
+
+    @asynccontextmanager
+    async def unreachable(target: Target) -> AsyncIterator[FakeDevice]:
+        raise RouterOSError(f"{target.name} didn't answer (ConnectTimeout). Check it's reachable.")
+        yield
+
+    assert await apply_job.recover(session_factory, replace(fabric.sources(), connect=unreachable)) == 1
+
+    state = (
+        "The device couldn't be read (core-a didn't answer (ConnectTimeout). Check it's reachable.): check it by hand."
+    )
+    stored = await recovered(session_factory, run)
+    assert stored.status == "interrupted" and stored.finished_at is not None
+    assert stored.detail == f"The worker stopped during the apply. {state}"
+    assert await plan_status(session_factory, plan) == "failed"
+    async with session_factory() as s:
+        (alert,) = await alerts.open_alerts(s, "target:core-a:apply")
+    assert alert.severity == "critical" and alert.message == f"The apply to core-a was interrupted. {state}"
+    assert fabric.core_a.writes == []
+
+
+HOLDERS = (
+    "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND pid <> pg_backend_pid() "
+    "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+)
+
+
+async def test_a_run_that_finishes_after_recovery_marked_it_keeps_both_records(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    # The apply's lock connection drops mid-run (Postgres restarts it, say) while the apply itself goes on. With
+    # the target's lock free, recovery takes the run for a dead worker's.
+    fabric = Fabric()
+    target, plan = await approved(session_factory, fabric)
+    device = fabric.core_a
+    recoveries: list[int] = []
+
+    async def lose_the_lock(seconds: float) -> None:
+        device.timer.t += seconds
+        if recoveries:
+            return
+        async with session_factory() as s:
+            await s.execute(text(f"SELECT pg_terminate_backend(pid) FROM ({HOLDERS}) AS holders"))
+            for _ in range(200):
+                if not (await s.scalars(text(HOLDERS))).all():
+                    break
+                await asyncio.sleep(0.01)
+        recoveries.append(await apply_job.recover(session_factory, fabric.sources()))
+
+    device.timer.sleep = lose_the_lock
+
+    run = await apply(session_factory, fabric, target, plan)
+
+    assert recoveries == [1]
+    # Recovery's record stands: what it saw then, with the alert it raised. The apply's own end is added to the log.
+    assert run.status == "interrupted" and "Its rollback is still armed" in run.detail
+    assert run.log == ["interrupted", "the apply itself ended kept: Applied 1 changes and kept them."]
+    assert await plan_status(session_factory, plan) == "failed"
+    async with session_factory() as s:
+        (alert,) = await alerts.open_alerts(s, "target:core-a:apply")
+    assert alert.severity == "critical"
+    # The change itself was kept, and nothing is left armed.
+    assert row(device.state, "interface/vrrp", name="vrrp200-v4")["priority"] == "200"
+    assert device.state["system/scheduler"] == []

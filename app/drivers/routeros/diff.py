@@ -25,14 +25,18 @@ manage (a hand-set hold-time, say) are never read, so they don't come back.
 
 Op order is make-before-break: adds and sets in dependency order (referenced objects first), the ordered menu's
 moves with its adds, then removes in reverse dependency order (dependents first).
+
+Kept for build step 6 (BGP from NetBox): the routing menus in MENUS, and everything for ordered menus (`.nextid`
+order, `move` ops, placements, the chain checks). No render emits a routing row yet and no role's menus include
+one, so none of it runs outside the tests.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from ipaddress import ip_interface
-from itertools import count
+from itertools import count, zip_longest
 
-from app.drivers.routeros.fields import FIELDS, Field, normalise
+from app.drivers.routeros.fields import FIELDS, is_true, names, normalise
 from app.drivers.routeros.resources import Resource, ResourceKind, owned
 from app.schemas.plan import Op, Unmanaged
 
@@ -48,7 +52,8 @@ class Menu:
     ordered: bool = False
 
 
-# Every menu sharpwire renders into, in dependency order: a row may only reference rows in earlier menus.
+# Every menu sharpwire renders into, in dependency order: a row may only reference rows in earlier menus. The
+# routing menus are for build step 6: nothing renders into them yet.
 MENUS: Mapping[str, Menu] = {
     "interface/ethernet": Menu("baseline", ("name",)),
     "interface/bonding": Menu("item", ("name",)),
@@ -67,7 +72,12 @@ MENUS: Mapping[str, Menu] = {
 
 
 class LiveStateError(Exception):
-    """The device lacks something sharpwire can't create, such as a physical port. Every problem, at once."""
+    """The live state has no safe plan. Every problem at once, each saying what to fix by hand.
+
+    From the diff: a rendered physical port the device lacks, duplicate rows for a rendered or owned key, a rule
+    sharpwire doesn't own in a chain it renders, a rendered row that needs what another row holds, and an ordered
+    menu whose order can't be read. From the plan (plan.py): a plan that wouldn't converge in simulation.
+    """
 
     def __init__(self, problems: list[str]) -> None:
         super().__init__(" ".join(problems))
@@ -84,10 +94,12 @@ class Diff:
 
 
 def live_rows(live: LiveState, path: str) -> list[LiveRow]:
+    """A menu's rows in the device's order, without the dynamic ones. The one place dynamic rows are dropped for
+    the diff, the plan and the checks against live state."""
     rows = live.get(path, [])
     if isinstance(rows, Mapping):
         rows = [rows]
-    return table_order([r for r in rows if r.get("dynamic") not in ("true", "yes")])
+    return table_order([r for r in rows if not is_true(r.get("dynamic"))])
 
 
 def linked_order(rows: Sequence[LiveRow]) -> list[LiveRow] | None:
@@ -116,16 +128,18 @@ def table_order(rows: Sequence[LiveRow]) -> list[LiveRow]:
     return linked_order(rows) or list(rows)
 
 
-def _spec(path: str) -> Mapping[str, Field]:
-    return FIELDS[path]
-
-
-def _effective(path: str, values: Mapping[str, str], name: str) -> str | None:
-    return values.get(name, _spec(path)[name].default)
+def relink(state: dict[str, list[dict[str, str]]]) -> dict[str, list[dict[str, str]]]:
+    """Set every row's `.nextid` from list order, as the device does."""
+    for rows in state.values():
+        for this, following in zip_longest(rows, rows[1:]):
+            if ".id" in this:
+                this[".nextid"] = following[".id"] if following is not None and ".id" in following else "*ffffffff"
+    return state
 
 
 def _compared(path: str, values: Mapping[str, str], name: str) -> str | None:
-    return normalise(_spec(path)[name], _effective(path, values, name))
+    spec = FIELDS[path][name]
+    return normalise(spec, values.get(name, spec.default))
 
 
 def _identity(path: str, values: Mapping[str, str]) -> tuple[str | None, ...]:
@@ -145,7 +159,7 @@ def _where(key: Mapping[str, str]) -> str:
 
 
 def _members(path: str, values: Mapping[str, str]) -> set[str]:
-    return set((_compared(path, values, "slaves") or "").split(",")) - {""}
+    return names(_compared(path, values, "slaves"))
 
 
 def _conflicts(path: str, wants: list[Resource], rows: list[LiveRow]) -> list[str]:
@@ -187,7 +201,6 @@ def _conflicts(path: str, wants: list[Resource], rows: list[LiveRow]) -> list[st
                 )
             elif (
                 path in ("ip/address", "ipv6/address")
-                and row.get("dynamic") != "true"
                 and row.get("interface") != desired.get("interface")
                 and _same_ip(row.get("address"), desired.get("address"))
             ):
@@ -207,14 +220,14 @@ def _same_ip(a: str | None, b: str | None) -> bool:
 
 
 def _managed(path: str, values: Mapping[str, str]) -> dict[str, str | None]:
-    return {name: values[name] for name in _spec(path) if name in values}
+    return {name: values[name] for name in FIELDS[path] if name in values}
 
 
 def _check(resource: Resource) -> None:
     menu = MENUS.get(resource.path)
     if menu is None or menu.kind != resource.kind or menu.key != resource.key_fields:
         raise ValueError(f"{resource.path}: not a menu the diff knows, or its kind or key differs")
-    unknown = [name for name, _ in resource.fields if name not in _spec(resource.path)]
+    unknown = [name for name, _ in resource.fields if name not in FIELDS[resource.path]]
     if unknown:
         raise ValueError(f"{resource.path}: fields {unknown} have no entry in fields.FIELDS")
 
@@ -226,7 +239,7 @@ def _changes(path: str, want: Resource, row: LiveRow) -> tuple[dict[str, str | N
     desired = dict(want.fields)
     new: dict[str, str | None] = {}
     old: dict[str, str | None] = {}
-    for name in _spec(path):
+    for name in FIELDS[path]:
         if name in want.key_fields:
             continue
         if _compared(path, desired, name) != _compared(path, row, name):
@@ -337,8 +350,7 @@ def _diff_menu(
         wanted = _identity(path, dict(want.fields))
         if wanted not in by_identity:
             if menu.kind == "baseline":
-                where = " ".join(f"{k}={v}" for k, v in want.key)
-                problems.append(f"The device has no /{path} {where}.")
+                problems.append(f"The device has no /{path} {_where(want.key_dict)}.")
             elif not menu.ordered:
                 forward.append(Op(action="add", path=path, key=want.key_dict, fields=dict(want.fields)))
             continue
@@ -392,8 +404,8 @@ def simulate(live: LiveState, ops: Iterable[Op], menus: Iterable[str]) -> dict[s
     """The live state after `ops`, as the device would show it. Used to build inverse ops, and by tests to prove a
     plan converges: diffing the result against the render gives no ops.
     """
-    scope = [path for path in MENUS if path in set(menus)]
-    state = {path: [dict(r) for r in live_rows(live, path)] for path in scope}
+    scope = set(menus)
+    state = {path: [dict(r) for r in live_rows(live, path)] for path in MENUS if path in scope}
     new_ids = count(1)
 
     def find(path: str, key: Mapping[str, str]) -> int:
@@ -426,11 +438,7 @@ def simulate(live: LiveState, ops: Iterable[Op], menus: Iterable[str]) -> dict[s
             row = rows.pop(find(op.path, op.key))
             place(op.path, row, op.place_before)
 
-    for rows in state.values():
-        for this, following in zip(rows, [*rows[1:], None][: len(rows)], strict=True):
-            if ".id" in this:
-                this[".nextid"] = following[".id"] if following is not None and ".id" in following else "*ffffffff"
-    return state
+    return relink(state)
 
 
 def as_resources(live: LiveState, ops: Sequence[Op], menus: Iterable[str]) -> list[Resource]:
@@ -439,14 +447,16 @@ def as_resources(live: LiveState, ops: Sequence[Op], menus: Iterable[str]) -> li
     """
     touched = {(op.path, tuple(_identity(op.path, op.key))) for op in ops if op.key}
     out: list[Resource] = []
-    for path in [p for p in MENUS if p in set(menus)]:
-        menu = MENUS[path]
+    scope = set(menus)
+    for path, menu in MENUS.items():
+        if path not in scope:
+            continue
         for position, row in enumerate(live_rows(live, path)):
             values = {k: v for k, v in _managed(path, row).items() if v is not None}
             for name in menu.key:
                 # A routing menu leaves out a field never written, keys included: absent and "" compare the same.
                 values.setdefault(name, row.get(name, ""))
-            if menu.kind == "baseline" and "comment" in _spec(path):
+            if menu.kind == "baseline" and "comment" in FIELDS[path]:
                 # Kept even when empty, so the inverse of setting a port's first comment clears it again.
                 values.setdefault("comment", "")
             if menu.kind != "baseline" and not _owned(path, row):

@@ -2,11 +2,14 @@
 
 sharpwire's part of NetBox ([intent model](../docs/02-intent-model.md#netbox-mapping)):
 
-- **Zone** and **VNet** model the Proxmox SDN for later: sharpwire doesn't read them in v1 ([Proxmox targets](../docs/later-proxmox.md)).
+- **Zone** and **VNet** model the Proxmox SDN for later: sharpwire doesn't read them in v1. They still have the
+  EVPN-era shape below, and are reworked with the [Proxmox targets](../docs/later-proxmox.md) (phase 1 uses a
+  VLAN zone, with no VRF or VNI).
 - **Zone**: an EVPN zone with its kind, VRF, L3VNI and MTU.
 - **VNet**: zone, VNI (also its VXLAN tag and its name, `vnet<VNI>`), subnets (prefixes in the zone's VRF) and
-  `status` (`planned` or `active`). sharpwire sets `status` through the REST API. The UI forms don't edit it, and
-  changing an active VNet's VNI, zone or subnets puts it back to `planned`.
+  `status` (`planned` or `active`). `status` is meant for sharpwire to set through the REST API once it applies
+  VNets; nothing sets it in v1. The UI forms don't edit it, and changing an active VNet's VNI, zone or subnets puts
+  it back to `planned`.
 - A prefix is a subnet of at most one VNet. While it is one, it can't be deleted or moved out of the zone's VRF.
 - **Provisioning** after every `migrate` (`sharpwire_netbox/provisioning.py`). The custom fields `sharpwire_managed`,
   `asn`, `router_id`, `l2mtu`, `mlag_id`, `max_subnet_length` and `firewall_enabled`. The IPAM roles `mgmt`,
@@ -63,5 +66,9 @@ NETBOX_URL=http://127.0.0.1:8765 NETBOX_TOKEN=nbt_... NETBOX_SEEDED_EXAMPLE=1 uv
 ```
 
 The seed refuses a NetBox that already has devices, and one without `DEVELOPER = True`: it creates `admin`/`admin`.
+
+`test_graphql.py` also validates every GraphQL query the controller sends (`app/services/netbox.py`) against
+NetBox's schema. It needs the controller's Python (3.14), as CI uses: `uv sync --python 3.14`. On an older one that
+test is skipped.
 
 Lint with the repo's ruff config: `uv run --project .. ruff check . && uv run --project .. ruff format --check .`

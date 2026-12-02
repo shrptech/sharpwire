@@ -5,7 +5,8 @@ lasts minutes, and the lock goes with the connection if the worker dies. Before 
 - leafs are refused until build step 7, and so is a plan that isn't approved or breaks a hard guard;
 - the core pair must be healthy (decided Dec 2, 2026): no apply to the other core, no failed or interrupted last run
   on either core, the other core readable, and no gateway with two masters or none;
-- the intent is rebuilt and the core re-read and planned again: a different hash means the plan is stale;
+- the intent is rebuilt and the core re-read and planned again: a different hash means the plan is stale, and a
+  warning the stored plan doesn't show refuses the run until someone has had the chance to read it;
 - the plan is read once more, right before arming: it must still be approved.
 The run row is written before the engine starts, so a worker that dies leaves it `applying` for recovery to find. It's
 written with the target's row locked, the lock a reconcile holds while it records a plan, so a reconcile never
@@ -33,6 +34,7 @@ from app.jobs.reconcile import MENUS, Sources
 from app.models.plan import Plan
 from app.models.run import Run
 from app.models.target import Target
+from app.schemas.plan import PlanDraft
 from app.services import alerts, plans
 from app.services.netbox import NetBoxError
 from app.services.runs import unsettled_run
@@ -66,9 +68,15 @@ async def _unlock(conn: AsyncConnection, target_id: uuid.UUID) -> None:
     await conn.commit()
 
 
-def run_name(run: Run) -> str:
+def run_name(run_id: uuid.UUID) -> str:
     """The run's name on the device: short, and unique enough among one target's runs."""
-    return run.id.hex[:12]
+    return run_id.hex[:12]
+
+
+def _unseen_warnings(plan: Plan, draft: PlanDraft) -> list[str]:
+    """Warnings of the plan as drawn now that the stored plan, the one its page shows, doesn't have."""
+    shown = {(w.get("code"), w.get("message")) for w in plan.warnings}
+    return [w.message for w in draft.warnings if (w.code, w.message) not in shown]
 
 
 async def run(
@@ -255,15 +263,27 @@ async def _engine(
             if draft.guard_violations:
                 return "refused", "Nothing was changed: the plan breaks a hard guard now.", {}
             # Once more, right before arming: reading and planning took a while, and the plan may have been closed.
-            async with session_factory() as session:
+            async with session_factory.begin() as session:
                 current = await session.get(Plan, plan_id, with_for_update=True, populate_existing=True)
                 status = current.status if current is not None else "gone"
+                unseen = _unseen_warnings(current, draft) if current is not None and status == "approved" else []
+                if current is not None and unseen:
+                    # The same ops, but what the warnings see has moved (which core is master, say). A warning is
+                    # there to be read before the change, so the plan takes it and this run stops: the plan stays
+                    # approved, and applying it again goes ahead with the warning on its page.
+                    current.warnings = [w.model_dump() for w in draft.warnings]
             if status != "approved":
                 return "refused", f"Nothing was changed: the plan is {status} now, so it wasn't applied.", {}
+            if unseen:
+                detail = (
+                    f"Nothing was changed: the plan has a warning it didn't show before: {' '.join(unseen)} "
+                    "Read it on the plan's page, then apply the plan again."
+                )
+                return "refused", detail, {}
             engine = Apply(
                 device=device,
                 connect=lambda: connect(stored),
-                run=run_id.hex[:12],  # run_name()
+                run=run_name(run_id),
                 desired=render_core(network, core),
                 menus=CORE_MENUS,
                 ops=draft.ops,
@@ -359,11 +379,11 @@ async def recover(session_factory: async_sessionmaker[AsyncSession], source: Sou
                     target = await session.get(Target, run.target_id)
                     plan = await session.get(Plan, run.plan_id)
                     assert target is not None and plan is not None
-                state, spent = await _rollback_state(source, target, run_name(run), plan.fingerprint)
+                state, spent = await _rollback_state(source, target, run_name(run.id), plan.fingerprint)
                 if await _interrupted(session_factory, run.id, target.name, state):
                     recovered += 1
                     if spent:
-                        await _remove_spent_script(source, target, run_name(run))
+                        await _remove_spent_script(source, target, run_name(run.id))
             finally:
                 await release_lock(lock, UNLOCK, {"k": lock_key(run.target_id)})
     return recovered

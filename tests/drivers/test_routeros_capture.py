@@ -94,8 +94,33 @@ def test_real_drift_on_the_capture() -> None:
     ]
 
 
-def test_the_fingerprint_of_the_capture_is_stable() -> None:
-    assert fingerprint(live(), CORE_MENUS) == fingerprint(live(), CORE_MENUS)
+def test_the_fingerprint_follows_the_managed_fields_and_nothing_else() -> None:
+    before = fingerprint(live(), CORE_MENUS)
+
+    # Listed in another order, with counters, runtime state and fields sharpwire doesn't manage changed: the same.
+    state = live()
+    for rows in state.values():
+        rows.reverse()
+    by(state["interface/bridge/port"], interface="bonding1").update({"tx-bpdu": "9000", "forwarding": "false"})
+    vrrp = by(state["interface/vrrp"], name="vrrp10-v6")
+    assert vrrp["backup"] == "true"
+    del vrrp["backup"]
+    vrrp.update({"master": "true", "on-master": "/log info x", "mac-address": "00:00:5E:00:02:0B"})
+    del by(state["interface/vlan"], name="vlan200")["running"]
+    assert fingerprint(state, CORE_MENUS) == before
+
+    # A managed field edited, on a row sharpwire owns or on one it doesn't, or a row gone: different.
+    for path, key, name, value in (
+        ("interface/vrrp", {"name": "vrrp200-v4"}, "priority", "150"),
+        ("interface/vlan", {"name": "vlan200"}, "disabled", "true"),
+        ("ip/address", {"interface": "ether1"}, "address", "192.168.88.2/24"),
+    ):
+        state = live()
+        by(state[path], **key)[name] = value
+        assert fingerprint(state, CORE_MENUS) != before, (path, name)
+    state = live()
+    state["ip/address"] = [r for r in state["ip/address"] if r["interface"] != "ether1"]
+    assert fingerprint(state, CORE_MENUS) != before
 
 
 # --- The client ----------------------------------------------------------------------------------------------

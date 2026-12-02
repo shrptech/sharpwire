@@ -1,0 +1,6 @@
+- /ip/address address=169.254.100.1/32 interface=vlan200
+- /ip/address address=198.51.100.1/26 interface=vrrp200-v4
+- /ipv6/address address=2001:db8:70:200::1/64 interface=vrrp200-v6
+- /interface/vrrp name=vrrp200-v4
+- /interface/vrrp name=vrrp200-v6
+- /interface/vlan name=vlan200

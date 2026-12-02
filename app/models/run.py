@@ -37,7 +37,7 @@ class Run(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     )
     baseline: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'"))
     health: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'"))
-    # Who asked for it, once there's login (step 5d).
+    # Who asked for the apply: the plan's `apply_requested_by`, a person logged in through Kanidm.
     requested_by: Mapped[str | None] = mapped_column(String)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # A run that changed the device and didn't end kept blocks the core pair until it's settled: by the target

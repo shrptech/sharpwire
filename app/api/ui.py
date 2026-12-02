@@ -2,35 +2,34 @@
 
 Every page needs a person logged in through Kanidm; without one it sends the browser to /login and back. Forms post
 the session's CSRF token, and each action goes through the same code as its API endpoint, audit entry included. A
-refusal comes back to the page as a short message, chosen here by error code, never taken from the URL.
+refusal comes back to the action's page as a short message, chosen here by error code, never taken from the URL.
 """
 
 import json
 import uuid
-from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
+from app.api import alerts as alerts_api
 from app.api import plans as plans_api
 from app.api import runs as runs_api
-from app.api._audit import client
-from app.api._deps import SESSION_COOKIE, Person, Session, require_person
+from app.api._deps import SESSION_COOKIE, Person, Session, person_from, require_person
+from app.api._templates import templates
+from app.drivers.routeros.apply import regressions
 from app.errors import AppHTTPException
 from app.models.alert import Alert
 from app.models.audit import AuditLog
 from app.models.plan import Plan
 from app.models.run import Run
 from app.models.target import Target
-from app.services import alerts, approvals, audit, sessions
+from app.services import approvals, sessions
 from app.services import runs as run_service
 
 router = APIRouter(include_in_schema=False)
-templates = Jinja2Templates(directory=Path(__file__).parent.parent / "templates")
 
 # What a refused action says on the page. The page never shows text from the URL.
 MESSAGES = {
@@ -38,6 +37,7 @@ MESSAGES = {
     "plan_breaks_guard": "The plan breaks a hard guard, which nothing overrides. Make NetBox match the device instead.",
     "plan_not_approved": "Approve the plan before applying it.",
     "plan_being_applied": "The plan is being applied. Wait for its run to finish.",
+    "leaf_apply_not_built": "Leafs are applied from build step 7. Apply this by hand for now.",
     "plan_not_found": "There's no such plan.",
     "alert_not_found": "There's no such alert.",
     "csrf_failed": "The page was out of date. Try again.",
@@ -47,13 +47,11 @@ MESSAGES = {
 
 async def _viewer(request: Request, session: Session) -> Person | None:
     row = await sessions.find(session, request.cookies.get(SESSION_COOKIE))
-    if row is None:
-        return None
-    return Person(name=row.name, session_id=row.id, csrf_token=row.csrf_token, subject=row.subject)
+    return None if row is None else person_from(row)
 
 
-def _to_login(request: Request) -> RedirectResponse:
-    return RedirectResponse(f"/login?next={quote(request.url.path)}", status_code=303)
+def _to_login(request: Request, back: str | None = None) -> RedirectResponse:
+    return RedirectResponse(f"/login?next={quote(back or request.url.path)}", status_code=303)
 
 
 async def _page(request: Request, session: Session, person: Person, name: str, **context: Any) -> HTMLResponse:
@@ -147,15 +145,15 @@ async def run_page(request: Request, session: Session, run_id: uuid.UUID) -> Res
 
 
 def _check(name: str, before: str, after: str, measured: bool) -> dict[str, Any]:
-    """A health check's row. A BGP session that stayed up grew its uptime: that's no change, a shorter one is."""
+    """A health check's row, marked when the apply's own rule (the driver's `regressions`) calls it worse than
+    before: a BGP session whose uptime grew didn't change, and neither did a VRRP that switched master and backup.
+    The run doesn't keep how long passed between the two readings, so only an uptime that shrank is a restart here.
+    """
 
     def show(value: str) -> str:
         return f"up, {value.split()[1]} s" if value.startswith("up ") else value
 
-    if before.startswith("up ") and after.startswith("up "):
-        changed = int(after.split()[1]) < int(before.split()[1])
-    else:
-        changed = measured and before != after
+    changed = measured and bool(regressions({name: before}, {name: after}, 0))
     return {"name": name, "before": show(before), "after": show(after), "changed": changed}
 
 
@@ -188,29 +186,22 @@ async def audit_page(request: Request, session: Session) -> Response:
 # --- Actions ------------------------------------------------------------------------------------------------------
 
 
-async def _actor(request: Request, session: Session) -> Person | RedirectResponse:
-    """The person behind a form, CSRF checked, or where to send the browser instead."""
+async def _actor(request: Request, session: Session, back: str) -> Person | RedirectResponse:
+    """The person behind a form, CSRF checked, or where to send the browser instead: to log in and then to `back`,
+    the page the form is on (the form's own address only takes a POST), or straight back there with the refusal."""
     try:
         return await require_person(request, session)
     except AppHTTPException as exc:
         if exc.error_code == "login_required":
-            return _to_login(request)
-        back = request.headers.get("referer") or "/"
-        return RedirectResponse(f"{_local(back)}?error={exc.error_code}", status_code=303)
-
-
-def _local(url: str) -> str:
-    """The path of a URL on this site, for going back to it. Anything else is /."""
-    path = "/" + url.split("://", 1)[-1].split("/", 1)[-1] if "://" in url else url
-    path = path.split("?", 1)[0]
-    return sessions.safe_next(path)
+            return _to_login(request, back)
+        return RedirectResponse(f"{back}?error={exc.error_code}", status_code=303)
 
 
 @router.post("/plans/{plan_id}/{action}")
 async def plan_action(request: Request, session: Session, plan_id: uuid.UUID, action: str) -> Response:
     if action not in ("approve", "reject", "apply"):
         return RedirectResponse(f"/plans/{plan_id}", status_code=303)
-    person = await _actor(request, session)
+    person = await _actor(request, session, f"/plans/{plan_id}")
     if isinstance(person, RedirectResponse):
         return person
     try:
@@ -222,7 +213,7 @@ async def plan_action(request: Request, session: Session, plan_id: uuid.UUID, ac
 
 @router.post("/runs/{run_id}/settle")
 async def run_settle(request: Request, session: Session, run_id: uuid.UUID) -> Response:
-    person = await _actor(request, session)
+    person = await _actor(request, session, f"/runs/{run_id}")
     if isinstance(person, RedirectResponse):
         return person
     try:
@@ -234,13 +225,11 @@ async def run_settle(request: Request, session: Session, run_id: uuid.UUID) -> R
 
 @router.post("/alerts/{alert_id}/ack")
 async def alert_ack(request: Request, session: Session, alert_id: uuid.UUID) -> Response:
-    person = await _actor(request, session)
+    person = await _actor(request, session, "/alerts")
     if isinstance(person, RedirectResponse):
         return person
-    alert = await session.get(Alert, alert_id, with_for_update=True)
-    if alert is None:
-        return RedirectResponse("/alerts?error=alert_not_found", status_code=303)
-    await alerts.acknowledge(session, alert, person.name)
-    await audit.record(session, client(request, person), "acknowledge", "alert", alert.id, {"message": alert.message})
-    await session.commit()
+    try:
+        await alerts_api.acknowledge(session, request, person, alert_id)
+    except AppHTTPException as exc:
+        return RedirectResponse(f"/alerts?error={exc.error_code}", status_code=303)
     return RedirectResponse("/alerts", status_code=303)

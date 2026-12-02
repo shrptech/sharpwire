@@ -4,7 +4,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.plan import Plan
@@ -36,11 +36,10 @@ async def record(session: AsyncSession, target: Target, draft: PlanDraft, netbox
     and an approved plan stays approved. A different draft supersedes it: an approval is for exactly one plan. A
     draft equal to a plan rejected since the target was last seen in any other state returns that plan, and nothing
     new is stored.
+
+    The caller holds the target's row lock (app/jobs/reconcile.py), which is what keeps two recordings for one
+    target from both superseding and both inserting.
     """
-    # Serialise per target: two reconciles at once must not both supersede and both insert.
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext('plan:' || :target))"), {"target": str(target.id)}
-    )
     now = datetime.now(UTC)
     current = await open_plan(session, target)
     digest = plan_hash(target.name, draft)

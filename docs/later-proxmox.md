@@ -92,7 +92,7 @@ All three are read through the PVE API or the node helper, and only diffed. Appl
 
 **Validate** with `ifreload -a -s` (`-n` is only a preview and exits 0 even on a broken file) and `frr-reload.py --test`. The helper creates `/run/network` first, because ifupdown2 fails with a misleading "another instance is running" error without it.
 
-**Apply.** Write the files, run `sysctl --system`, then `pvesh set /nodes/<self>/network --regenerate-frr 1`. That runs the same per-node steps as an SDN apply. pvesh exits 0 even when the task fails, so the helper checks the task's status itself.
+**Apply.** Write the files, run `sysctl -e --system` (with `-e`, as the restore and `systemd-sysctl` do: without it one key this kernel doesn't have fails the apply), then `pvesh set /nodes/<self>/network --regenerate-frr 1`. That runs the same per-node steps as an SDN apply. pvesh exits 0 even when the task fails, so the helper checks the task's status itself.
 
 **`vrf_public` must exist first.** `bond0.300` needs `vrf_public`, which only exists once SDN has been applied on that node. If it's missing, ifupdown2 exits 1 but still brings `bond0.300` up in the default VRF. So the helper checks `ip link show vrf_public type vrf` before applying, and validation rejects the plan.
 

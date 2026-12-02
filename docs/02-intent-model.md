@@ -48,13 +48,13 @@ The NetBox token needs view permission on devices, interfaces, device roles, pla
 | Gateway (mgmt and each public VLAN) | One `ipam.FHRPGroup` **per address family**, with protocol `vrrp3`: its group ID is the VRID and its one IP address the virtual address. The same convention as the existing groups in NetBox |
 | VRRP priority | `ipam.FHRPGroupAssignment` of the group to each core's VLAN interface: its priority |
 
-sharpstack also writes to NetBox ([sharpstack integration](09-sharpstack-integration.md#ownership)). Event rules fire only on objects sharpwire uses, and never on sharpwire's own writes.
+sharpstack also writes to NetBox ([sharpstack integration](09-sharpstack-integration.md#ownership)). sharpwire never does: it only reads. Event rules fire only on objects sharpwire uses.
 
 The custom fields `l2mtu`, `mlag_id` and `sharpwire_managed`, and the roles, platforms and tags above, are all v1 needs from the plugin. Everything else is NetBox core. The plugin creates them after every `migrate` (`netbox-plugin/sharpwire_netbox/provisioning.py`). It only adds what's missing, and logs anything it can't create as declared instead of overwriting an admin's change. Its Zone and VNet models, and the custom fields `asn`, `router_id`, `max_subnet_length` and `firewall_enabled`, aren't read in v1 ([Proxmox targets](later-proxmox.md), [phase 2](later.md#phase-2-vpc)).
 
 ## Rules
 
-Fixed shapes and constants in code. Each has one home in code, named after the rule (for RouterOS, `app/drivers/routeros/render.py`; the ownership marker in `resources.py`, next to `owned()`). Changing a rule means changing this table and that code together.
+Fixed shapes and constants in code. Each has one home in code, named after the rule (for RouterOS, `app/drivers/routeros/render.py`; the ownership marker in `resources.py`, next to `owned()`; the IPv4 VRRP source range in `app/intent/models.py`, as `VRRP_SOURCE4`, where validation needs it; the defaults a field is put back to in `fields.py`). Changing a rule means changing this table and that code together.
 
 ### RouterOS
 
@@ -68,7 +68,8 @@ Fixed shapes and constants in code. Each has one home in code, named after the r
 | Virtual addresses | on the VRRP interface, with the subnet's mask NetBox has (without it the master has no route onto the VLAN); IPv6 with `advertise=no` |
 | IPv4 VRRP source | a core's own address on a VLAN with an IPv4 gateway is a link-local /32, in `169.254.0.0/16`: RouterOS 7.25 won't run IPv4 VRRP without an address of its own, and a /32 gives the backup no route onto the VLAN ([spike](../spikes/routeros/FINDINGS.md)) |
 | BGP connections | `local.address` is always rendered (once BGP comes from NetBox) |
-| Ownership marker | `comment="<text> [sharpwire]"` on every row sharpwire adds, or `comment=sharpwire` when NetBox has no text. The text is the interface's NetBox description (a bridge port's is its bond's, an address's its interface's), and for a bridge VLAN the VLAN's name. Physical ports aren't marked |
+| Ownership marker | `comment="<text> [sharpwire]"` on every row sharpwire adds, or `comment=sharpwire` when NetBox has no text. The text is the interface's NetBox description (a bridge port's is its bond's, an address's its interface's). For a VRRP interface and its virtual address it's the FHRP group's name; for a leaf's bridge VLAN the VLAN's name; for the leafs' public range row the VLAN group's name; for the core's `1-4094` row the bridge's description. Physical ports aren't marked |
+| Fields put back | A managed field that goes back to having no value (sharpwire stopped rendering it for a row, or a rollback restores a row that had none) is written with its RouterOS default, because `unset` isn't accepted for these fields: `disabled=no`; `mtu=1500`; a bond's `mode=balance-rr`, `lacp-rate=30secs` and `transmit-hash-policy=layer-2`; a bridge's `vlan-filtering=no`, `mlag-peer-port=none` and `frame-types=admit-all`; a bridge port's `frame-types=admit-all`; a VRRP interface's `vrid=1`, `version=3`, `v3-protocol=ipv4`, `priority=100`, `interval=1s` and `preemption-mode=yes`; an IPv6 address's `advertise=yes`; an empty comment. A field with no default (`mlag-id`, `l2mtu`) is unset. The table is `FIELDS` in `fields.py`, which also holds the routing menus' defaults for [build step 6](08-testing-build-plan-risks.md#build-plan) |
 | Port comments | `<device>-<interface>` at the far end of the port's cable in NetBox (through patch panels). Without exactly one interface at the far end, the port's NetBox description, or empty: a cable removed in NetBox clears the comment. Unmarked, and left out of the stale check's fingerprint |
 | Leaf bridge | `vlan-filtering=yes`; `mlag-peer-port` (on the bridge: 7.25 has no MLAG menu) is the LAG cabled to the other leaf; one bridge VLAN row per VLAN in the LAGs' tagged VLANs, with the bridge itself tagged where the leaf has a VLAN interface |
 | Leaf public range | one bridge VLAN row, `vlan-ids=<first>-<last>` of the public VLAN group, tagged on the peer-link and every edge bond |
@@ -85,4 +86,6 @@ Warnings are raised for changes to:
 - adopting a row whose hand-written comment isn't in NetBox, because it's replaced;
 - a VRRP priority, interval or preemption setting, which can move a gateway;
 - a core's plan applied out of the advised order: it changes a gateway the core is master of now, or adds one it has the lower priority for ([rollout](05-apply-and-rollout.md#rollout));
-- anything on a core's or leaf's mgmt path that isn't a [hard guard](03-pipeline-and-validation.md#hard-guards) (MTUs, LACP rate, the mgmt gateway's priority, a node's bond joining or leaving the mgmt VLAN).
+- anything on a core's or leaf's mgmt path that isn't a [hard guard](03-pipeline-and-validation.md#hard-guards) (MTUs, LACP rate, a mgmt gateway's priority, `advertise` on an address there, a node's bond joining or leaving the mgmt VLAN).
+
+A warning can appear after the plan was approved, without the ops changing: which core is master moves the advised order. The plan's page always shows today's warnings, and an apply that finds one the plan doesn't show yet stores it and stops, once ([stale check](05-apply-and-rollout.md#stale-check)).

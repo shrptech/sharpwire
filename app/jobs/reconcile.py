@@ -66,10 +66,10 @@ def sources(settings: Settings) -> Sources:
     """The real NetBox and devices, from settings."""
 
     async def snapshot() -> dict[str, Any]:
-        return await fetch_intent_snapshot(settings.netbox_url, settings.netbox_token)
+        return await fetch_intent_snapshot(settings.netbox_url, settings.netbox_token.get_secret_value())
 
     async def change_id() -> int | None:
-        return await latest_change_id(settings.netbox_url, settings.netbox_token)
+        return await latest_change_id(settings.netbox_url, settings.netbox_token.get_secret_value())
 
     def connect(target: Target) -> RouterOSClient:
         try:
@@ -78,7 +78,7 @@ def sources(settings: Settings) -> Sources:
             logger.warning("RouterOS CA file %s unusable", settings.routeros_ca_file, exc_info=True)
             raise RouterOSError("The RouterOS CA file can't be read. Check ROUTEROS_CA_FILE.") from exc
         url = base_url(ip_address(target.address))
-        return RouterOSClient(url, settings.routeros_username, settings.routeros_password, verify)
+        return RouterOSClient(url, settings.routeros_username, settings.routeros_password.get_secret_value(), verify)
 
     async def read(target: Target, menus: Sequence[str]) -> LiveState:
         async with connect(target) as client:

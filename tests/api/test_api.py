@@ -4,6 +4,7 @@ import copy
 import hashlib
 import hmac
 import json
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import httpx
@@ -11,8 +12,10 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.api._deps import get_session
 from app.config import get_settings
 from app.jobs import reconcile
+from app.main import create_app
 from app.models.job import Job
 from tests.jobs.test_reconcile import Devices, sources
 
@@ -21,7 +24,7 @@ CAPTURE = json.loads((Path(__file__).parent.parent / "fixtures" / "routeros" / "
 for _row in CAPTURE["live"]["interface/vrrp"]:
     _row.pop("master", None)
     _row.pop("backup", None)
-TOKEN = {"Authorization": f"Bearer {get_settings().api_token}"}
+TOKEN = {"Authorization": f"Bearer {get_settings().api_token.get_secret_value()}"}
 
 
 @pytest.fixture
@@ -31,7 +34,22 @@ async def drifted(session_factory: async_sessionmaker[AsyncSession]) -> None:
     await reconcile.run(session_factory, sources(devices))
 
 
-@pytest.mark.parametrize("path", ["/api/targets", "/api/plans", "/api/alerts"])
+NOBODY = "00000000-0000-0000-0000-000000000000"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/targets",
+        "/api/plans",
+        f"/api/plans/{NOBODY}",
+        "/api/alerts",
+        "/api/runs",
+        f"/api/runs/{NOBODY}",
+        f"/api/runs/{NOBODY}/export",
+        "/api/audit",
+    ],
+)
 async def test_the_api_needs_the_token(api: httpx.AsyncClient, path: str) -> None:
     for headers in ({}, {"Authorization": "Bearer wrong"}):
         response = await api.get(path, headers=headers)
@@ -70,7 +88,7 @@ async def test_alerts_list_open_ones(api: httpx.AsyncClient, drifted: None) -> N
 
 
 def signed(body: bytes, secret: str | None = None) -> dict[str, str]:
-    key = (secret or get_settings().netbox_webhook_secret).encode()
+    key = (secret or get_settings().netbox_webhook_secret.get_secret_value()).encode()
     return {"X-Hook-Signature": hmac.new(key, body, hashlib.sha512).hexdigest(), "Content-Type": "application/json"}
 
 
@@ -123,3 +141,58 @@ async def test_the_schema_isnt_served(api: httpx.AsyncClient) -> None:
 async def test_a_huge_webhook_body_is_refused_before_it_is_read(api: httpx.AsyncClient) -> None:
     response = await api.post("/hooks/netbox", content=b"x" * (1024 * 1024 + 1), headers={"X-Hook-Signature": "0"})
     assert response.status_code == 413 and response.json()["error_code"] == "body_too_large"
+
+
+async def test_a_chunked_webhook_body_is_read_only_up_to_the_cap(api: httpx.AsyncClient) -> None:
+    sent = 0
+
+    async def endless() -> AsyncIterator[bytes]:
+        # No Content-Length: 64 MB in chunks, far more than the handler may take.
+        nonlocal sent
+        for _ in range(1024):
+            sent += 1
+            yield b"x" * 65536
+
+    response = await api.post("/hooks/netbox", content=endless(), headers={"X-Hook-Signature": "0"})
+    assert response.status_code == 413 and response.json()["error_code"] == "body_too_large"
+    assert "content-length" not in response.request.headers
+    # 1 MB is 16 chunks: it stopped reading just past the cap instead of buffering the lot.
+    assert sent <= 20
+
+
+async def test_a_chunked_webhook_body_under_the_cap_is_accepted(api: httpx.AsyncClient) -> None:
+    body = json.dumps({"event": "updated"}).encode()
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield body[:5]
+        yield body[5:]
+
+    response = await api.post("/hooks/netbox", content=chunks(), headers=signed(body))
+    assert (response.status_code, response.json()) == (202, {"queued": True})
+
+
+async def test_a_content_length_that_isnt_a_number_is_a_400(api: httpx.AsyncClient) -> None:
+    response = await api.post("/hooks/netbox", content=b"{}", headers={"Content-Length": "lots"})
+    assert response.status_code == 400 and response.json()["error_code"] == "bad_request"
+
+
+async def test_an_unexpected_error_is_a_500_with_the_security_headers(
+    session_factory: async_sessionmaker[AsyncSession], caplog: pytest.LogCaptureFixture
+) -> None:
+    app = create_app()
+
+    async def broken() -> AsyncIterator[AsyncSession]:
+        raise RuntimeError("the database fell over")
+        yield
+
+    app.dependency_overrides[get_session] = broken
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/hooks/netbox", content=b"{}", headers=signed(b"{}"))
+    assert response.status_code == 500
+    assert response.json() == {
+        "detail": "Something went wrong. Try again, or check the logs.",
+        "error_code": "internal",
+    }
+    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+    assert response.headers["x-content-type-options"] == "nosniff" and response.headers["cache-control"] == "no-store"
+    assert "Unhandled error on POST /hooks/netbox" in caplog.text and "the database fell over" in caplog.text

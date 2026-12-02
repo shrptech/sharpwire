@@ -35,6 +35,11 @@ class ZoneFilterSetTest(TestCase, ChangeLoggedFilterSetTestMixin):
         self.assertEqual(self.filterset({"q": "20000"}, self.queryset).qs.count(), 1)
         self.assertEqual(self.filterset({"q": "vrf_pub"}, self.queryset).qs.count(), 1)
 
+    def test_q_with_digits_that_arent_decimal(self) -> None:
+        # isdigit() is true of these, and int() refuses them.
+        for value in ("²", "2²", "①"):
+            self.assertEqual(self.filterset({"q": value}, self.queryset).qs.count(), 0, value)
+
 
 class VNetFilterSetTest(TestCase, ChangeLoggedFilterSetTestMixin):
     queryset = VNet.objects.all()
@@ -78,3 +83,7 @@ class VNetFilterSetTest(TestCase, ChangeLoggedFilterSetTestMixin):
         self.assertEqual(self.filterset({"q": "198.51.100.64/26"}, self.queryset).qs.count(), 1)
         self.assertEqual(self.filterset({"q": "198.51.100.70"}, self.queryset).qs.count(), 1)
         self.assertEqual(self.filterset({"q": "first"}, self.queryset).qs.count(), 1)
+
+    def test_q_with_digits_that_arent_decimal(self) -> None:
+        for value in ("²", "vnet20²", "①"):
+            self.assertEqual(self.filterset({"q": value}, self.queryset).qs.count(), 0, value)

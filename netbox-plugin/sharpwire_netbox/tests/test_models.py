@@ -136,6 +136,14 @@ class ReplanTest(TestCase):
         self.assertEqual(self.status(), "planned")
         self.assertEqual(self.vnet.status, "planned")
 
+    def test_adding_a_subnet_it_already_has_keeps_it_active(self) -> None:
+        self.vnet.subnets.add(self.p1)
+        self.assertEqual((self.status(), self.vnet.status), ("active", "active"))
+
+    def test_subnet_added_from_the_prefix_side(self) -> None:
+        self.p2.sharpwire_vnets.add(self.vnet)
+        self.assertEqual(self.status(), "planned")
+
     def test_subnet_removed(self) -> None:
         self.vnet.subnets.remove(self.p1)
         self.assertEqual(self.status(), "planned")

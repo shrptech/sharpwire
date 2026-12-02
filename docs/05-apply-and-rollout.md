@@ -8,6 +8,8 @@ Every push that can affect the management path arms a rollback on the target bef
 
 At apply time the controller rebuilds the intent from NetBox, re-reads the target and plans again. If the plan's hash changed, because the device or NetBox changed, the plan is stale: its approval is void and the recomputed plan needs a fresh one. The engine checks the live-state fingerprint once more right before it arms.
 
+**A warning the plan doesn't show yet refuses the run.** The same ops can carry a new [warning](02-intent-model.md#plan-warnings) when what the warnings look at has moved: the gateways failed over, so the advised order is now the other way round. Such a plan isn't stale. The run stores the new warnings on the plan and ends `refused`, with nothing written; the plan stays approved, and applying it again goes ahead. This is a refusal and not only advice, because a warning is there to be read before the change, and reading it costs one more click. It is not a new approval: the order itself stays [advised, not enforced](#rollout).
+
 ## RouterOS
 
 RouterOS has no candidate config and no commit-confirm.
@@ -31,7 +33,7 @@ All three come from a run by hand where slow checks overran the timer, the rollb
 
 Whether a rollback fired is read from the marker, never from `run-count`, which resets at boot. All of this was verified on RouterOS 7.25.1 (`spikes/routeros/FINDINGS.md`).
 
-**Known limit:** the inverse of a remove re-adds the row with only the fields sharpwire manages. Before applying, every row the plan removes is read in full and kept in the run's record with the export, so a person can restore its other fields (a hand-set hold-time, say), but the rollback doesn't.
+**Known limit:** the inverse of a remove re-adds the row with only the fields sharpwire manages. Before applying, every row the plan removes is read in full and kept in the run's record with the export, so a person can restore its other fields (a hand-set hold-time, say), but the rollback doesn't. A password or key in such a row is never kept: the record only notes that the row had one.
 
 The engine is `app/drivers/routeros/apply.py`. On the CHR lab (7.25.1) a kept run, a run whose third op RouterOS refused (rolled back by the real script), and a run left to its 40-second timer (the device reverted it on its own) all ended as planned.
 
@@ -48,16 +50,16 @@ The engine is `app/drivers/routeros/apply.py`. On the CHR lab (7.25.1) a kept ru
 
 ## Health checks
 
-Pings come from the device itself (`/ping`), which needs the service account's `test` policy. After the apply, the engine opens one new session to prove the device is still reachable, then reads the checks below on its session, waits past BGP's hold time, and repeats until they match the baseline or the deadline passes. A BGP session is compared by its uptime, not only by whether it's up, because a session that dropped and came back looks healthy; an uptime it can't read only says the session is up.
+Pings come from the device itself (`/ping`), which needs the service account's `test` policy. After the apply, the engine opens one new session to prove the device is still reachable, waits 15 s, then reads the checks below on its session, and repeats every 5 s until they match the baseline or the deadline passes. The wait is there so a BGP session the change broke has dropped by the first check. It assumes the cores' hold time of 9 s ([site standard](10-site-standard.md#routing)), which is set by hand and which sharpwire doesn't read: with a longer hold time, raise `SETTLE` in the engine to match. A BGP session is compared by its uptime, not only by whether it's up, because a session that dropped and came back looks healthy; an uptime it can't read only says the session is up.
 
 1. **Baseline.** Before arming, record the checks below.
 2. **Must pass:** a new session to the address sharpwire connects to (a core's loopback).
-3. **No regressions:** nothing healthy in the baseline may be unhealthy after, except rows the plan removes. A gateway switching between master and backup isn't a regression.
+3. **No regressions:** nothing healthy in the baseline may be unhealthy after. The checks come from the render the plan leads to, so a row the plan removes is never among them. A gateway switching between master and backup isn't a regression.
 4. **Everything else is reported, not gated.** Checks that were already failing in the baseline appear in the run's result and don't trigger the rollback.
 
 | Target | Checked |
 | --- | --- |
-| Core | Its rendered ports, bond, bridge and VLAN interfaces running; every rendered VRRP interface master or backup; pings from the core to the other core over both links and to the mgmt gateway; every BGP session still up and not restarted (read only) |
+| Core | Its rendered ports, bond, bridge and VLAN interfaces running; every rendered VRRP interface master or backup; pings from the core to the other core over both links and to every gateway on the mgmt VLAN; every BGP session still up and not restarted (read only) |
 | Leaf | Not applied until build step 7 |
 
 The pair's VRRP agreement (one master per gateway) isn't read during the apply: it's the next reconcile's [check against live state](03-pipeline-and-validation.md#against-live-state), and a two-masters-or-none alert stops the next apply. Not built yet: comparing BGP sessions by local address, and checking the default route.

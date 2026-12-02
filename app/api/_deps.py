@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings, get_settings
 from app.database import get_session_factory
 from app.errors import AppHTTPException
+from app.models.session import UserSession
 from app.services import sessions
 
 
@@ -51,6 +52,10 @@ class Person:
     subject: str = ""
 
 
+def person_from(row: UserSession) -> Person:
+    return Person(name=row.name, session_id=row.id, csrf_token=row.csrf_token, subject=row.subject)
+
+
 async def require_person(request: Request, session: Session) -> Person:
     """The person behind the session cookie. Every change needs one; the API token never approves or applies.
 
@@ -67,7 +72,7 @@ async def require_person(request: Request, session: Session) -> Person:
             sent = value if isinstance(value, str) else None
         if not sent or not hmac.compare_digest(sent.encode(), row.csrf_token.encode()):
             raise AppHTTPException(403, "The page was out of date. Reload it and try again.", error_code="csrf_failed")
-    return Person(name=row.name, session_id=row.id, csrf_token=row.csrf_token, subject=row.subject)
+    return person_from(row)
 
 
 PersonDep = Annotated[Person, Depends(require_person)]
@@ -77,7 +82,8 @@ async def require_token(
     settings: SettingsDep, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]
 ) -> None:
     """The JSON API's bearer token (API_TOKEN). It only reads."""
-    if credentials is None or not hmac.compare_digest(credentials.credentials.encode(), settings.api_token.encode()):
+    token = settings.api_token.get_secret_value()
+    if credentials is None or not hmac.compare_digest(credentials.credentials.encode(), token.encode()):
         raise AppHTTPException(
             401,
             "Send the API token as a Bearer token.",

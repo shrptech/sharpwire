@@ -9,7 +9,8 @@ from app.drivers.routeros import diff as routeros_diff
 from app.drivers.routeros.apply import Apply, core_health, regressions, write
 from app.drivers.routeros.plan import CORE_MENUS, fingerprint, plan_core
 from app.drivers.routeros.render import render_core
-from app.drivers.routeros.script import FIRED, command, rollback_script, scheduler_names, script_name
+from app.drivers.routeros.resources import item, to_rsc
+from app.drivers.routeros.script import FIRED, command, quote, rollback_script, scheduler_names, script_name
 from app.schemas.plan import Op
 from tests.drivers.routeros_device import device_view, row
 from tests.drivers.routeros_fake import FakeDevice
@@ -172,15 +173,17 @@ def test_regressions() -> None:
         "interface/vlan v": "down",
         "interface/vlan w": "ok",
     }
-    assert regressions(before, {**before, "vrrp x": "backup", "bgp b": "up 130"}, 30, set()) == []
-    assert regressions(before, {**before, "bgp b": "up 10"}, 30, set()) == ["bgp b restarted"]
-    assert regressions(before, {**before, "vrrp x": "down", "ping a": "no reply", "bgp b": "up 130"}, 30, set()) == [
+    assert regressions(before, {**before, "vrrp x": "backup", "bgp b": "up 130"}, 30) == []
+    assert regressions(before, {**before, "bgp b": "up 10"}, 30) == ["bgp b restarted"]
+    assert regressions(before, {**before, "vrrp x": "down", "ping a": "no reply", "bgp b": "up 130"}, 30) == [
         "ping a is no reply",
         "vrrp x is down",
     ]
-    # A row the plan removes, and one that was already down, don't count.
-    after = {**before, "interface/vlan w": "missing", "bgp b": "up 130"}
-    assert regressions(before, after, 30, {"interface/vlan w"}) == []
+    # One that was already down doesn't count; one that went missing does. (A row the plan removes is never
+    # checked: the checks come from the render the plan leads to.)
+    after = {**before, "interface/vlan v": "missing", "bgp b": "up 130"}
+    assert regressions(before, after, 30) == []
+    assert regressions(before, {**after, "interface/vlan w": "missing"}, 30) == ["interface/vlan w is missing"]
 
 
 def test_core_health_checks_the_core_links_and_the_gateways() -> None:
@@ -366,8 +369,8 @@ async def test_a_device_that_cant_be_reached_rolls_itself_back_and_is_checked_af
 
 def test_an_uptime_that_cant_be_read_is_up_not_restarted() -> None:
     before = {"bgp a": "up 3600"}
-    assert regressions(before, {"bgp a": "up"}, 30, set()) == []
-    assert regressions({"bgp a": "up"}, {"bgp a": "down"}, 30, set()) == ["bgp a is down"]
+    assert regressions(before, {"bgp a": "up"}, 30) == []
+    assert regressions({"bgp a": "up"}, {"bgp a": "down"}, 30) == ["bgp a is down"]
 
 
 def test_booleans_read_from_rest_are_written_as_yes_and_no_in_the_script() -> None:
@@ -527,3 +530,53 @@ async def test_a_failure_before_the_timer_is_armed_names_no_time_and_waits_for_n
     assert result.status == "rollback_failed", result.log
     assert "No rollback timer was armed yet" in result.detail and "00:00:00" not in result.detail
     assert device.timer.t == 0
+
+
+def test_no_control_character_reaches_a_script_raw() -> None:
+    assert quote('a\tb\rc\nd\x01\x7f "$\\') == '"a\\tb\\rc\\nd\\01\\7F \\"\\$\\\\"'
+    # A comment read back from a device goes into the rollback script: a line break in it must not end the command.
+    op = Op(
+        action="set",
+        path="interface/vlan",
+        key={"name": "vlan200"},
+        fields={"comment": "x\r\n/system reset-configuration"},
+    )
+    assert command(op) == '/interface vlan set [find name="vlan200"] comment="x\\r\\n/system reset-configuration"'
+    # The script people read is quoted by the same function, bare where that's safe.
+    rsc = to_rsc([item("interface/vlan", ("name", "vlan200"), ("interface", "a\tb"), text="x")])
+    assert rsc == '/interface vlan\nadd name=vlan200 interface="a\\tb" comment="x [sharpwire]"\n'
+
+
+async def test_a_removed_rows_password_isnt_kept_in_the_runs_record() -> None:
+    # A gateway of sharpwire's that NetBox no longer has, with a VRRP password set by hand.
+    live = device_view(DESIRED)
+    live["interface/vrrp"].append(
+        {
+            ".id": "*V9",
+            "name": "vrrp300-v4",
+            "interface": "vlan200",
+            "vrid": "9",
+            "comment": "sharpwire",
+            "authentication": "simple",
+            "password": "hunter2",
+            "on-master": "",
+        }
+    )
+    device, run = setup(live)
+
+    result = await run()
+
+    assert result.status == "kept", result.log
+    (removed,) = result.removed_rows["interface/vrrp"]
+    # What a person needs to put the row back is there, with a note that it had a password: not the password.
+    assert removed["name"] == "vrrp300-v4" and removed["authentication"] == "simple" and removed["on-master"] == ""
+    assert removed["password"] == "(not stored)"
+    assert "hunter2" not in str(result.removed_rows)
+
+
+def test_core_health_pings_every_gateway_on_the_mgmt_vlan() -> None:
+    from tests.drivers.test_routeros_diff import with_ipv4_mgmt_gateway
+
+    network = with_ipv4_mgmt_gateway()
+    spec = core_health(network, network.cores[0])
+    assert spec.pings[-2:] == ("2001:db8:100::1", "10.0.10.1")

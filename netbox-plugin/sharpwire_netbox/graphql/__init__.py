@@ -1,4 +1,7 @@
-"""GraphQL: `zone`/`zone_list` and `vnet`/`vnet_list`. The intent builder reads the plugin's objects through these."""
+"""GraphQL: `zone`/`zone_list` and `vnet`/`vnet_list`.
+
+EVPN-era shape, reworked with the Proxmox targets; not read in v1.
+"""
 
 import strawberry
 import strawberry_django

@@ -13,7 +13,10 @@ from app.models._mixins import CreatedAtMixin, UUIDPrimaryKeyMixin
 
 
 class Plan(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
-    """A driver's PlanDraft for one target, immutable once stored (docs/03-pipeline-and-validation.md#plan-lifecycle).
+    """A driver's PlanDraft for one target (docs/03-pipeline-and-validation.md#plan-lifecycle).
+
+    Its ops, inverse ops, diff, fingerprint and hash never change once stored. Its status and decisions do, and so do
+    its warnings and guard violations, which follow today's draft each time the same plan is seen again.
 
     Only non-empty plans are stored. A target has at most one open plan: a different one supersedes it, the same one
     (by hash) only moves `last_seen_at`, and an empty one supersedes it with nothing.

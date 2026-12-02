@@ -40,7 +40,10 @@ async def _validation_handler(request: Request, exc: Exception) -> JSONResponse:
     )
 
 
-async def _unexpected_handler(request: Request, exc: Exception) -> JSONResponse:
+def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+    """The answer to an error nothing handled. Called by the app's outermost middleware (app/main.py), not registered
+    as a handler: Starlette would run that one outside every middleware, and the 500 would go out without the
+    security headers."""
     logger.error("Unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
     return JSONResponse(
         status_code=500,
@@ -52,4 +55,3 @@ def register_error_handlers(app: FastAPI) -> None:
     # Starlette's base class, so routing errors (404, 405) get the same shape as our own.
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
     app.add_exception_handler(RequestValidationError, _validation_handler)
-    app.add_exception_handler(Exception, _unexpected_handler)

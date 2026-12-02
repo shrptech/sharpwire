@@ -4,7 +4,7 @@ RouterOS has no candidate config and no commit-confirm, so every apply runs the 
 
 1. Re-read the target. A fingerprint that changed since the plan means it's stale: nothing is written.
 2. Take an export, read in full every row the plan removes (a rollback restores only the managed fields, so the
-   rest is kept in the run's record), and record the health baseline.
+   rest is kept in the run's record, without passwords and keys), and record the health baseline.
 3. Upload the rollback script (app/drivers/routeros/script.py) and parse-check it, then arm two scheduler entries:
    one-shot at T+N, and `startup`. From here on, losing the session reverts the change by itself.
 4. Apply the ops in plan order, each by natural key. Before each op, check there's time left and the rollback is
@@ -31,7 +31,7 @@ from typing import Literal, Protocol
 from app.drivers.routeros import diff as routeros_diff
 from app.drivers.routeros.client import RouterOSError
 from app.drivers.routeros.diff import LiveState
-from app.drivers.routeros.fields import FIELDS, Field, normalise
+from app.drivers.routeros.fields import Field, is_true, normalise, redacted, reset_value
 from app.drivers.routeros.plan import fingerprint
 from app.drivers.routeros.render import vrrp_name
 from app.drivers.routeros.resources import Resource
@@ -45,7 +45,8 @@ logger = logging.getLogger(__name__)
 ROLLBACK_AFTER = timedelta(minutes=5)
 # Health checks must be done this long before T+N, so disarming never races the rollback.
 DISARM_MARGIN = timedelta(seconds=60)
-# Wait past BGP's hold time (9 s on the cores) before the first health check, so a dropped session shows.
+# Wait past BGP's hold time before the first health check, so a session the change broke has dropped by then.
+# 15 s assumes the cores' hold time of 9 s, which is set by hand (docs/05-apply-and-rollout.md#health-checks).
 SETTLE = timedelta(seconds=15)
 POLL = timedelta(seconds=5)
 # How far the scheduler's next-run may be from T+N, read back after arming.
@@ -93,13 +94,13 @@ class Health:
 
     interfaces: Mapping[str, tuple[str, ...]]  # menu -> interface names
     gateways: tuple[str, ...]  # VRRP interface names
-    pings: tuple[str, ...]  # addresses the core pings: the other core's link addresses, the mgmt gateway
+    pings: tuple[str, ...]  # addresses the core pings: the other core's link addresses, the mgmt gateways
     bgp: bool = True
 
 
 def core_health(network: Network, core: Core) -> Health:
     """A core's checks: its rendered interfaces running, every gateway master or backup, and pings from the core to
-    the other core over both links and to the mgmt gateway."""
+    the other core over both links and to every gateway on the mgmt VLAN (one per family)."""
     f = network.fabric
     other = next((c for c in network.cores if c.name != core.name), None)
     pings: list[str] = []
@@ -107,9 +108,7 @@ def core_health(network: Network, core: Core) -> Health:
         link = other.vlan_interface(f.core_link_vlan_id)
         for address in (*other.direct.addresses, *(link.addresses if link else ())):
             pings.append(str(address.ip))
-    mgmt_gateway = next((g for g in f.gateways if g.vlan_id == f.mgmt_vlan_id), None)
-    if mgmt_gateway is not None:
-        pings.append(str(mgmt_gateway.virtual.ip))
+    pings += [str(g.virtual.ip) for g in f.gateways if g.vlan_id == f.mgmt_vlan_id]
     return Health(
         interfaces={
             "interface/ethernet": (*(p.name for p in core.lag.members), core.direct.port.name),
@@ -153,7 +152,8 @@ class _NothingLeft(Exception):
 
 
 async def write(device: Device, op: Op) -> None:
-    """One op, by natural key. A field set to None goes back to its RouterOS default, or is unset if it has none."""
+    """One op, by natural key. A field set to None goes back to its RouterOS default (fields.reset_value), or is
+    unset if it has none."""
     match op.action:
         case "add":
             fields = {k: v for k, v in op.fields.items() if v is not None}
@@ -166,15 +166,11 @@ async def write(device: Device, op: Op) -> None:
         case "set":
             values: dict[str, str] = {}
             for name, value in op.fields.items():
-                spec = FIELDS.get(op.path, {}).get(name, Field())
-                if value is not None:
-                    values[name] = value
-                elif spec.default is not None:
-                    values[name] = spec.default
-                elif name == "comment":
-                    values[name] = ""
-                else:
+                written = value if value is not None else reset_value(op.path, name)
+                if written is None:
                     await device.unset(op.path, op.key, name)
+                else:
+                    values[name] = written
             if values:
                 await device.set(op.path, op.key, values)
         case "remove":
@@ -190,21 +186,21 @@ async def health(device: Device, spec: Health) -> dict[str, str]:
     """Each check's state as a short word: `ok` or what's wrong, `master`/`backup`, a BGP session's start."""
     found: dict[str, str] = {}
     for path, names in spec.interfaces.items():
-        rows = {r.get("name"): r for r in await device.rows(path, fields=("name", "running", "disabled"))}
+        rows = {r.get("name"): r for r in await device.rows(path, fields=("name", "running"))}
         for name in names:
             row = rows.get(name)
-            found[f"{path} {name}"] = "missing" if row is None else ("ok" if row.get("running") == "true" else "down")
+            found[f"{path} {name}"] = "missing" if row is None else ("ok" if is_true(row.get("running")) else "down")
     vrrp = {r.get("name"): r for r in await device.rows("interface/vrrp", fields=("name", "master", "backup"))}
     for name in spec.gateways:
         row = vrrp.get(name, {})
-        state = "master" if row.get("master") == "true" else "backup" if row.get("backup") == "true" else "down"
+        state = "master" if is_true(row.get("master")) else "backup" if is_true(row.get("backup")) else "down"
         found[f"vrrp {name}"] = state
     for address in spec.pings:
         _, received = await device.ping(address)
         found[f"ping {address}"] = "ok" if received else "no reply"
     if spec.bgp:
         for row in await device.rows("routing/bgp/session", fields=("remote.address", "established", "uptime")):
-            up = row.get("established") == "true"
+            up = is_true(row.get("established"))
             uptime = _seconds(row.get("uptime"))
             found[f"bgp {row.get('remote.address')}"] = ("up" if uptime is None else f"up {uptime}") if up else "down"
     return found
@@ -221,12 +217,13 @@ def _seconds(duration: str | None) -> int | None:
         return None
 
 
-def regressions(baseline: Mapping[str, str], now: Mapping[str, str], elapsed: float, gone: set[str]) -> list[str]:
+def regressions(baseline: Mapping[str, str], now: Mapping[str, str], elapsed: float) -> list[str]:
     """What was healthy before and isn't now. Switching master and backup is fine; a BGP session that restarted
-    isn't, even if it's up again. Checks of rows the plan removes don't count."""
+    isn't, even if it's up again. A row the plan removes is never among the checks: they come from the render the
+    plan leads to (core_health), in the baseline too."""
     out = []
     for name, before in baseline.items():
-        if name in gone or before in ("down", "missing", "no reply"):
+        if before in ("down", "missing", "no reply"):
             continue
         after = now.get(name, "missing")
         if before.startswith("up") and after.startswith("up"):
@@ -328,9 +325,10 @@ class Apply:
             )
             self.note("refused: no export")
             return r
-        removed = [op for op in self.ops if op.action == "remove"]
-        for op in removed:
-            r.removed_rows.setdefault(op.path, []).extend(await self.device.rows(op.path, op.key))
+        for op in self.ops:
+            if op.action == "remove":
+                rows = await self.device.rows(op.path, op.key)
+                r.removed_rows.setdefault(op.path, []).extend(redacted(row) for row in rows)
         r.baseline = await health(self.device, self.spec)
         healthy = sum(v not in ("down", "missing", "no reply") for v in r.baseline.values())
         self.note(f"baseline: {healthy} of {len(r.baseline)} checks healthy")
@@ -352,15 +350,11 @@ class Apply:
                 except RouterOSError as exc:
                     raise _Abort(f"op {n} ({op.describe()}) failed: {exc.detail}") from exc
             self.note(f"applied {len(self.ops)} ops")
-            await self._check_health(self._started, deadline, {self._check_name(op) for op in removed})
+            await self._check_health(self._started, deadline)
             await self._disarm(deadline)
         except _Abort as exc:
             await self._roll_back(str(exc))
         return r
-
-    @staticmethod
-    def _check_name(op: Op) -> str:
-        return f"{op.path} {op.key.get('name', '')}"
 
     async def _arm(self) -> bool:
         """Upload, parse-check and arm the rollback, and check when it fires. False, with nothing left behind, if any of
@@ -432,7 +426,7 @@ class Apply:
         rows = await self.device.rows("system/script", {"name": script_name(self.run)}, ("name", "comment"))
         return any(row.get("comment") == FIRED for row in rows)
 
-    async def _check_health(self, started: float, deadline: float, gone: set[str]) -> None:
+    async def _check_health(self, started: float, deadline: float) -> None:
         r = self.result
         async with self.connect() as fresh:
             await fresh.version()
@@ -440,7 +434,7 @@ class Apply:
         await self.clock.sleep(SETTLE.total_seconds())
         while True:
             r.health = await health(self.device, self.spec)
-            bad = regressions(r.baseline, r.health, self.clock.now() - started, gone)
+            bad = regressions(r.baseline, r.health, self.clock.now() - started)
             if not bad:
                 self.note("healthy")
                 return
