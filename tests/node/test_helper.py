@@ -1,5 +1,6 @@
 """The sharpwire-node helper, against a temporary root and a fake command runner."""
 
+import contextlib
 import fcntl
 import json
 import os
@@ -1066,10 +1067,21 @@ def test_a_command_past_its_timeout_is_killed_with_its_children(tmp_path: Path) 
     child = int(pidfile.read_text())
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
+        if not _running(child):
             return
         time.sleep(0.05)
     os.kill(child, 9)
     pytest.fail("the command's child outlived the timeout")
+
+
+def _running(pid: int) -> bool:
+    """Whether a process runs. A killed one whose parent is gone can stay a zombie where PID 1 doesn't reap (a CI
+    container), and signal 0 still reaches a zombie."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    proc = Path(f"/proc/{pid}/stat")
+    with contextlib.suppress(OSError):
+        return proc.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    return True

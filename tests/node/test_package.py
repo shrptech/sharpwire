@@ -68,11 +68,17 @@ def install(*args: str) -> subprocess.CompletedProcess[str]:
 
 @pytest.fixture
 def public_key(tmp_path: Path) -> str:
+    """A key made here. install.sh checks keys with ssh-keygen, which refuses to run for a user without a passwd
+    entry (as on some CI runners), so these tests need one that works."""
     if shutil.which("ssh-keygen") is None:
         pytest.skip("needs ssh-keygen")
-    subprocess.run(
-        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "sharpwire", "-f", str(tmp_path / "key")], check=True
+    made = subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "sharpwire", "-f", str(tmp_path / "key")],
+        capture_output=True,
+        check=False,
     )
+    if made.returncode != 0:
+        pytest.skip(f"ssh-keygen doesn't run here: {made.stderr.decode(errors='replace').strip()}")
     return (tmp_path / "key.pub").read_text().strip()
 
 
