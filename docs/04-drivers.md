@@ -54,4 +54,4 @@ Leafs:
 - Deleting an interface leaves its addresses behind, which is why dependents are removed first.
 - VRRP fields read on a CCR2116 (7.25.2): `name`, `interface`, `vrid`, `version`, `v3-protocol`, `priority`, `interval`, `preemption-mode` (default on). `master` is absent on a backup, whose interface isn't running. IPv4 VRRP, and the defaults on a CHR, still need a capture before the render is trusted.
 
-**Service account.** `read`, `write`, `api`, `rest-api` ([Security](07-security-and-observability.md#target-accounts)).
+**Service account.** `read`, `write`, `api`, `rest-api`, `test` ([Security](07-security-and-observability.md#target-accounts)).

@@ -26,15 +26,19 @@ Before disarming, the controller checks three things, and rolls back if any fail
 
 All three come from a run by hand where slow checks overran the timer, the rollback fired, and the run was reported as kept.
 
-A rollback script is dry-run before arming when running it changes nothing yet, and parse-checked (`:parse`) when running it would disturb something.
+The rollback script is uploaded and parse-checked (`:parse`) before arming: if it doesn't parse, nothing is armed or changed. It isn't dry-run, since running it marks it as fired.
 
 Whether a rollback fired is read from the marker, never from `run-count`, which resets at boot. All of this was verified on RouterOS 7.25.1 (`spikes/routeros/FINDINGS.md`).
 
-**Known limit:** the inverse of a remove re-adds the row with only the fields sharpwire manages. A removed row's other fields (a hand-set hold-time, say) were never read, so a rollback doesn't bring them back. Reading the full row before a remove comes with apply.
+**Known limit:** the inverse of a remove re-adds the row with only the fields sharpwire manages. Before applying, every row the plan removes is read in full and kept in the run's record with the export, so a person can restore its other fields (a hand-set hold-time, say), but the rollback doesn't.
+
+The engine is `app/drivers/routeros/apply.py`. On the CHR lab (7.25.1) a kept run, a run whose third op RouterOS refused (rolled back by the real script), and a run left to its 40-second timer (the device reverted it on its own) all ended as planned.
 
 ## Health checks
 
 Checks run from new connections, over every management path there is, and measure from inside the network: a device's own pings, not only the controller's. BGP sessions are compared by when they started and by their local address, not only by whether they're up, because a session that dropped and came back looks healthy. A drop is watched past BGP's hold time.
+
+Pings come from the device itself (`/ping`), which needs the service account's `test` policy.
 
 1. **Baseline.** Before applying, record the checks below.
 2. **Must pass:** the management path (a new session works; the address sharpwire connects to is unchanged, a core's loopback or a leaf's mgmt address, and so are the mgmt gateway and the default route).
@@ -43,7 +47,7 @@ Checks run from new connections, over every management path there is, and measur
 
 | Target | Checked |
 | --- | --- |
-| Core | API on the loopback; bond members; both core links up; every rendered VRRP interface running, as master or backup; on each VLAN and family exactly one master across the pair; the mgmt gateway answers; the upstream and core-to-core BGP sessions (read only) |
+| Core | A new API session to the loopback; its rendered ports, bond, bridge and VLAN interfaces running; every rendered VRRP interface master or backup; pings from the core to the other core over both links and to the mgmt gateway; every BGP session still up and not restarted (read only). On each VLAN and family exactly one master across the pair: the next reconcile's [check](03-pipeline-and-validation.md#against-live-state) |
 | Leaf | API; MLAG peer; bond members; bridge VLANs as rendered; both cores' VRRP still agreeing on one master |
 
 The pair checks need the other core, so they read it too. A switched master isn't a failure in itself: with no preemption, it stays switched.
@@ -64,7 +68,7 @@ Every target gets its own plan, and the operator applies them in this order. [Ch
 
 **Remove a public VLAN:** the reverse. The hard guard blocks the core plans until NetBox holds no VM addresses in its subnets.
 
-**Remove a node:** by hand on the leafs' mgmt VLAN row, because the hard guard rejects taking a bond out of it; sharpwire removes the rest.
+**Remove a node:** NetBox first: its leaf bonds go, and the node's addresses. Then leaf A, then leaf B. Taking a node's bond out of the mgmt VLAN row is a plan warning, not a guard.
 
 **Add a node:** NetBox: the node, its cabling and its leaf bonds with `mlag-id`. Then leaf A, leaf B, and the node itself by hand.
 

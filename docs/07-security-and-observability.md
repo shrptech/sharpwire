@@ -14,7 +14,7 @@ Target credentials are injected at deploy time as secret files (systemd credenti
 
 | Target | Account | Rights |
 | --- | --- | --- |
-| RouterOS | Local user in a dedicated group | `read`, `write`, `api`, `rest-api`. Verified on RouterOS 7.25.1 to cover all config, the armed rollback and the export. No `policy`, `ssh`, `winbox`, `ftp` or `reboot` |
+| RouterOS | Local user in a dedicated group | `read`, `write`, `api`, `rest-api`, `test`. Verified on RouterOS 7.25.1 to cover all config, the armed rollback and the export; `test` is only for the health checks' pings from the device. No `policy`, `ssh`, `winbox`, `ftp` or `reboot` |
 
 The sharpwire account on a target logs in only from the controller's address (the user's `address` on RouterOS). The services themselves are open to the operators' ranges in the [site standard](10-site-standard.md#services).
 
@@ -32,7 +32,7 @@ v1 stores alerts in an `alerts` table and shows them in the UI. Until the UI arr
 | Reconcile overdue for a target | critical |
 | A target differs from NetBox | warning |
 | A target can't be read or planned, or NetBox can't be read | warning |
-| A cross-target check fails on live state | warning |
+| A check against live state fails | warning; two VRRP masters or none is critical |
 
 **Known gap:** nothing pages anyone, and a dead controller raises nothing. That's acceptable while every change is made by a person in the UI. Alertmanager is the first thing to add when that stops being true ([later](later.md#alerting-and-credentials)).
 

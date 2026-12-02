@@ -1,7 +1,9 @@
-"""Reading a RouterOS device's live state over REST (RouterOS 7.25, HTTPS on the mgmt VLAN).
+"""A RouterOS device over REST (RouterOS 7.25, HTTPS to a core's loopback or a leaf's mgmt address).
 
-It reads only the menus a role renders into, and of each row only the managed fields (`.proplist`), plus `.id`,
-`.nextid` and `dynamic`, which the diff needs for order and to skip dynamic rows. It never writes.
+`read` reads only the menus a role renders into, and of each row only the managed fields (`.proplist`), plus `.id`,
+`.nextid` and `dynamic`, which the diff needs for order and to skip dynamic rows. The write calls below it are used
+only by the apply engine (app/drivers/routeros/apply.py), with a rollback armed: rows are named by natural key and
+their `.id` looked up on every call, never kept.
 
 The device's certificate is checked against the CA the bootstrap issued it from, hostname included: devices are
 reached by their mgmt address, which the certificate names.
@@ -15,6 +17,7 @@ Behaviour this relies on, checked on a CHR running 7.25.1 (tests/fixtures/router
 import logging
 import ssl
 from collections.abc import Iterable
+from datetime import datetime
 from ipaddress import IPv4Address, IPv6Address
 from typing import Any, Self
 
@@ -43,6 +46,10 @@ class UnsupportedVersion(RouterOSError):
     pass
 
 
+class RouterOSTimeout(RouterOSError):
+    """No answer in time. For a write that means unknown, never failed: read the state before deciding."""
+
+
 def base_url(address: IPv4Address | IPv6Address, port: int = 443) -> str:
     host = f"[{address}]" if isinstance(address, IPv6Address) else str(address)
     return f"https://{host}:{port}/rest"
@@ -63,7 +70,7 @@ def _is_row(value: Any) -> bool:
 
 
 class RouterOSClient:
-    """Read-only. `verify` must be an SSL context trusting the bootstrap CA: there's no way to turn checks off. Proxy
+    """`verify` must be an SSL context trusting the bootstrap CA: there's no way to turn checks off. Proxy
     environment variables are ignored, so mgmt traffic always goes straight to the device.
     """
 
@@ -95,23 +102,106 @@ class RouterOSClient:
         await self._http.aclose()
 
     async def _get(self, path: str, params: dict[str, str] | None = None) -> Any:
+        return await self._call("GET", path, params=params)
+
+    async def _call(self, method: str, path: str, *, params: dict[str, str] | None = None, body: Any = None) -> Any:
+        verb = "read" if method == "GET" else "write"
         try:
-            response = await self._http.get(f"/{path}", params=params)
+            response = await self._http.request(method, f"/{path}", params=params, json=body)
+        except httpx.TimeoutException as exc:
+            logger.warning("RouterOS %s %s/%s timed out", method, self.url, path, exc_info=True)
+            # A write that times out may still have been stored: the caller reads the state before anything else.
+            raise RouterOSTimeout(
+                f"{self.url} didn't answer /{path} in time. A write may still have happened."
+            ) from exc
         except httpx.HTTPError as exc:
-            logger.warning("RouterOS GET %s/%s failed", self.url, path, exc_info=True)
+            logger.warning("RouterOS %s %s/%s failed", method, self.url, path, exc_info=True)
             raise RouterOSError(f"{self.url} didn't answer ({type(exc).__name__}). Check it's reachable.") from exc
         if response.status_code == 401:
             raise RouterOSError(f"{self.url} refused sharpwire's login. Check the service account.")
+        if response.status_code == 204:
+            return None
         try:
-            body = response.json()
+            data = response.json()
         except ValueError:
-            body = None
+            data = None
         if response.status_code >= 400:
-            detail = body.get("detail") if isinstance(body, dict) else None
-            raise RouterOSError(f"{self.url} failed to read /{path}: {detail or f'HTTP {response.status_code}'}")
-        if response.status_code != 200 or body is None:
+            detail = data.get("detail") if isinstance(data, dict) else None
+            raise RouterOSError(f"{self.url} failed to {verb} /{path}: {detail or f'HTTP {response.status_code}'}")
+        if response.status_code not in (200, 201) or data is None:
             raise RouterOSError(f"{self.url} answered /{path} with something other than RouterOS JSON.")
-        return body
+        return data
+
+    # --- Writes, for the apply engine ------------------------------------------------------------------------------
+
+    async def rows(
+        self, path: str, key: dict[str, str] | None = None, fields: tuple[str, ...] = ()
+    ) -> list[dict[str, str]]:
+        """The rows of a menu matching `key` (equality on each field), with `fields` only when given."""
+        params = dict(key or {})
+        if fields:
+            params[".proplist"] = ",".join((".id", *fields))
+        found = await self._get(path, params)
+        if isinstance(found, dict):
+            found = [found]
+        if not (isinstance(found, list) and all(_is_row(r) for r in found)):
+            raise RouterOSError(f"{self.url} returned /{path} in a shape RouterOS doesn't use.")
+        return found
+
+    async def find(self, path: str, key: dict[str, str]) -> str | None:
+        """The `.id` of the one non-dynamic row with this natural key, or None. More than one is an error."""
+        found = [r for r in await self.rows(path, key, (".id", "dynamic")) if r.get("dynamic") != "true"]
+        if len(found) > 1:
+            raise RouterOSError(f"{self.url} has {len(found)} /{path} rows with {key}: a write can't tell them apart.")
+        return found[0][".id"] if found else None
+
+    async def _id(self, path: str, key: dict[str, str]) -> str:
+        row_id = await self.find(path, key)
+        if row_id is None:
+            raise RouterOSError(f"{self.url} has no /{path} row with {key}.")
+        return row_id
+
+    async def add(self, path: str, fields: dict[str, str]) -> dict[str, str]:
+        created = await self._call("PUT", path, body=fields)
+        return created if isinstance(created, dict) else {}
+
+    async def set(self, path: str, key: dict[str, str], fields: dict[str, str]) -> None:
+        await self._call("PATCH", f"{path}/{await self._id(path, key)}", body=fields)
+
+    async def unset(self, path: str, key: dict[str, str], name: str) -> None:
+        await self._call("POST", f"{path}/unset", body={".id": await self._id(path, key), "value-name": name})
+
+    async def remove(self, path: str, key: dict[str, str]) -> None:
+        await self._call("DELETE", f"{path}/{await self._id(path, key)}")
+
+    async def move(self, path: str, key: dict[str, str], before: dict[str, str] | None) -> None:
+        body = {"numbers": await self._id(path, key)}
+        if before is not None:
+            body["destination"] = await self._id(path, before)
+        await self._call("POST", f"{path}/move", body=body)
+
+    async def execute(self, script: str) -> str:
+        """Run a script and return its output. RouterOS answers 200 even when it fails: callers check the output."""
+        result = await self._call("POST", "execute", body={"script": script, "as-string": ""})
+        ret = result.get("ret") if isinstance(result, dict) else None
+        return ret if isinstance(ret, str) else ""
+
+    async def export(self) -> str:
+        return await self.execute("/export")
+
+    async def clock(self) -> datetime:
+        """The device's local time."""
+        clock = await self._get("system/clock")
+        try:
+            return datetime.strptime(f"{clock['date']} {clock['time']}", "%Y-%m-%d %H:%M:%S")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RouterOSError(f"{self.url} didn't say what time it is.") from exc
+
+    async def ping(self, address: str, count: int = 3) -> tuple[int, int]:
+        """(sent, received) from the device itself. Needs the `test` policy."""
+        found = await self._call("POST", "ping", body={"address": address, "count": str(count), "interval": "0.2"})
+        last = found[-1] if isinstance(found, list) and found else {}
+        return int(last.get("sent", 0)), int(last.get("received", 0))
 
     async def version(self) -> str:
         resource = await self._get("system/resource")

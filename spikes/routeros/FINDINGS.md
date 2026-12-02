@@ -150,3 +150,14 @@ Lab notes:
 - Changing either router's addresses restarts its VRRP (BACKUP, then master down timer), so changes cause a short failover.
 - One unexplained transient: right after moving `vlan200` onto the bridge on both CHRs, B was master alongside A for about 20 s. Not reproduced in two later split/heal tests.
 - TCG: three CHRs on 4 host CPUs; adverts arrived at 1.00 s ±0.03, RTTs up to 22 ms. Timings are indicative only; failover on hardware needs its own test.
+
+## 2026-12-02: what the apply engine relies on
+
+Checked on the CHR lab (7.25.1) while building `app/drivers/routeros/apply.py`:
+
+- `/system/clock` gives `date` as `YYYY-MM-DD` and `time` as `HH:MM:SS`, in the device's time zone. A one-shot scheduler takes the same `start-date` and `start-time`, with `interval=0s`; a `start-time=startup` entry has no date.
+- Scripts and schedulers created by the service account run with its policies (`policy=read,write`, or empty on the script, which then runs with the scheduler's).
+- `:put [:parse <source>]` returns `(evl …)` for a script that parses, and `expected mtu value (line 1 column 38)` style text for one that doesn't, both with HTTP 200.
+- **`/ping` needs the `test` policy** (500 "not enough permissions (9)" without it). With it, `POST /rest/ping {"address","count","interval"}` returns one row per probe; the last row's `sent` and `received` are the totals, and a timeout row has `status: timeout`.
+- `remove [find …]` matching nothing is not an error, so the rollback's inverse of an add that never happened is harmless.
+- A run whose third op the CHR refused was rolled back by the real script to the exact pre-plan fingerprint; a run left alone was reverted by its one-shot scheduler 40 s after arming, which also removed both entries and set the marker (`changed script settings by scheduler:…`).
