@@ -22,7 +22,7 @@ from app.jobs import apply as apply_job
 from app.jobs import queue
 from app.jobs import reconcile as reconcile_job
 from app.models.job import Job
-from app.services import alerts, targets
+from app.services import alerts, sessions, targets
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,8 @@ async def tick(session_factory: async_sessionmaker[AsyncSession], settings: Sett
         assert now is not None
         interval = timedelta(seconds=settings.reconcile_interval_seconds)
         await queue.expire_leases(session)
+        # Expired sessions and logins that never came back from Kanidm.
+        await sessions.clean_up(session)
         last = await queue.last_created(session, "reconcile")
         if last is None or last <= now - interval:
             await queue.enqueue(session, "reconcile")

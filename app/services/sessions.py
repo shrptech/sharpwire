@@ -1,16 +1,25 @@
 """Login state across the redirect, and server-side sessions (app/models/session.py)."""
 
 import hashlib
+import hmac
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.session import LoginState, UserSession
 
 # A login that hasn't come back from Kanidm in this long is dropped.
 LOGIN_STATE_TTL = timedelta(minutes=10)
+# Logins in flight at once. /login is open to anyone, so its rows are capped (and cleaned up every worker tick).
+MAX_LOGINS_IN_FLIGHT = 1000
+
+
+class TooManyLogins(Exception):
+    """More logins are in flight than any real team starts in ten minutes."""
+
+
 USER_AGENT_MAX_LENGTH = 512
 
 
@@ -25,22 +34,37 @@ def safe_next(path: str | None) -> str:
     return path
 
 
-async def start_login(session: AsyncSession, code_verifier: str, nonce: str, next_path: str | None) -> str:
-    """Record a login in flight and return its state, for the authorization URL."""
-    state = secrets.token_urlsafe(32)
-    session.add(LoginState(state=state, code_verifier=code_verifier, nonce=nonce, next_path=safe_next(next_path)))
+async def start_login(session: AsyncSession, code_verifier: str, nonce: str, next_path: str | None) -> tuple[str, str]:
+    """Record a login in flight. Returns its state, for the authorization URL, and a value for the browser's login
+    cookie: the callback is accepted only from the browser that started the login."""
+    live = await session.scalar(select(func.count()).select_from(LoginState))
+    if (live or 0) >= MAX_LOGINS_IN_FLIGHT:
+        raise TooManyLogins()
+    state, browser = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    session.add(
+        LoginState(
+            state=state,
+            code_verifier=code_verifier,
+            nonce=nonce,
+            next_path=safe_next(next_path),
+            browser_hash=_hash(browser),
+        )
+    )
     await session.flush()
-    return state
+    return state, browser
 
 
-async def take_login(session: AsyncSession, state: str) -> LoginState | None:
-    """The login with this state, once: it's deleted as it's read. None when unknown or too old."""
+async def take_login(session: AsyncSession, state: str, browser: str | None) -> LoginState | None:
+    """The login with this state, once: it's deleted as it's read. None when unknown, too old, or the callback came
+    from another browser than the one that started it."""
     login = await session.get(LoginState, state, with_for_update=True)
     if login is None:
         return None
     await session.delete(login)
     await session.flush()
     if login.created_at < datetime.now(UTC) - LOGIN_STATE_TTL:
+        return None
+    if not browser or not hmac.compare_digest(_hash(browser), login.browser_hash):
         return None
     return login
 

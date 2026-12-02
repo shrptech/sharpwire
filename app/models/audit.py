@@ -26,6 +26,8 @@ class AuditLog(UUIDPrimaryKeyMixin, Base):
     )
 
     actor: Mapped[str] = mapped_column(String, nullable=False)
+    # The person's id at Kanidm (the token's `sub`): stable when a name changes or is reused.
+    actor_subject: Mapped[str | None] = mapped_column(String)
     action: Mapped[str] = mapped_column(String, nullable=False)
     resource_type: Mapped[str] = mapped_column(String, nullable=False)
     resource_id: Mapped[uuid.UUID] = mapped_column(nullable=False)

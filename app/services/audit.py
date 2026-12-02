@@ -22,6 +22,7 @@ class Client:
     """Who asked: the person's name, and the request's address, user agent and login session."""
 
     actor: str
+    subject: str | None = None
     ip_address: str | None = None
     user_agent: str | None = None
     session_id: uuid.UUID | None = None
@@ -48,6 +49,7 @@ async def record(
 ) -> AuditLog:
     entry = AuditLog(
         actor=client.actor,
+        actor_subject=client.subject,
         action=action,
         resource_type=resource_type,
         resource_id=resource_id,

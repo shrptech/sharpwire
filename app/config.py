@@ -1,7 +1,8 @@
 import os
 from functools import lru_cache
+from urllib.parse import urlsplit
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -39,10 +40,24 @@ class Settings(BaseSettings):
     oidc_client_id: str
     oidc_client_secret: str
     public_url: str
+    # The reverse proxies whose X-Real-IP header is believed (addresses or networks, comma-separated). A request from
+    # anywhere else is recorded with its socket address.
+    trusted_proxies: str = "127.0.0.1,::1"
     # Members of this Kanidm group can log in and do everything (one role in v1).
     oidc_group: str = "sharpwire"
     # A login lasts this long; then the person logs in again.
     session_hours: int = 12
+
+    @field_validator("public_url")
+    @classmethod
+    def _https(cls, value: str) -> str:
+        """The session cookie is Secure only over HTTPS: plain HTTP is for this machine only."""
+        parts = urlsplit(value)
+        if parts.scheme != "https" and not (
+            parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1")
+        ):
+            raise ValueError("PUBLIC_URL must be https://, or http:// on localhost for development.")
+        return value
 
     # Every target is planned this often (docs/06-drift-and-approvals.md), and a NetBox change waits this long for
     # the changes that follow it before the reconcile it triggers runs.

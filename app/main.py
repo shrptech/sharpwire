@@ -5,6 +5,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.staticfiles import StaticFiles
 
 from app.api import alerts, audit, auth, health, hooks, plans, runs, targets, ui
+from app.config import get_settings
 from app.errors import register_error_handlers
 
 
@@ -20,6 +21,8 @@ def create_app() -> FastAPI:
     app.include_router(ui.router)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
+    https = get_settings().public_url.startswith("https://")
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         response = await call_next(request)
@@ -29,6 +32,11 @@ def create_app() -> FastAPI:
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
+        # Pages hold CSRF tokens, diffs and exports: nothing but the stylesheet may stay in a cache or in history.
+        if not request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store"
+        if https:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
         return response
 
     return app

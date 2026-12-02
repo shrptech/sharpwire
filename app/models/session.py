@@ -16,6 +16,8 @@ class LoginState(CreatedAtMixin, Base):
     state: Mapped[str] = mapped_column(String, primary_key=True)
     code_verifier: Mapped[str] = mapped_column(String, nullable=False)
     nonce: Mapped[str] = mapped_column(String, nullable=False)
+    # sha256 of the random value in the browser's login cookie: the callback must come from the browser that started.
+    browser_hash: Mapped[str] = mapped_column(String, nullable=False)
     # Where to go after login: a path on sharpwire, never another site.
     next_path: Mapped[str] = mapped_column(String, nullable=False, default="/", server_default=text("'/'"))
 

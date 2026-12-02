@@ -77,7 +77,9 @@ async def endpoints(http: httpx.AsyncClient, issuer: str) -> Endpoints:
         raise OidcError(f"The OIDC discovery document at {url} names the issuer {document['issuer']}.")
     for name in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
         parts = urlsplit(str(document[name]))
-        if parts.scheme not in schemes or not parts.netloc:
+        # Plain HTTP only to this machine, whatever the issuer: the token endpoint gets the client secret.
+        local = parts.scheme == "https" or parts.hostname in _LOCAL_HOSTS
+        if parts.scheme not in schemes or not parts.netloc or not local:
             raise OidcError(f"The OIDC discovery document at {url} gives a {name} that isn't HTTPS.")
     pinned = Endpoints(
         issuer=str(document["issuer"]),
@@ -184,7 +186,7 @@ async def verify_id_token(
             audience=audience,
             issuer=ep.issuer,
             leeway=_CLOCK_SKEW_LEEWAY,
-            options={"require": ["exp", "iat"]},
+            options={"require": ["exp", "iat", "sub"]},
         )
     # A JWKS with a non-string member raises TypeError, and one with private RSA members builds a key with no
     # verify(): neither is a PyJWTError, and both would otherwise fail the callback with a 500.
@@ -205,6 +207,8 @@ def in_group(claims: dict[str, Any], group: str) -> bool:
 
 
 def person_name(claims: dict[str, Any]) -> str:
-    """Kanidm's preferred_username (a short name or an SPN), else the subject."""
+    """Kanidm's preferred_username (a short name or an SPN), else the subject. Never empty."""
     name = claims.get("preferred_username") or claims.get("sub")
-    return str(name)
+    if not isinstance(name, str) or not name.strip():
+        raise OidcError("The ID token names nobody.")
+    return name

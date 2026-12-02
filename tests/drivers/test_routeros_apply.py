@@ -204,7 +204,7 @@ def test_the_rollback_script_reverts_each_op_on_its_own_and_marks_itself() -> No
         ':log error "sharpwire rollback r1: op 2 failed: - /ipv6/address address=2001:db8:70:200::1/64 '
         'interface=vrrp200-v6" }',
         ':do { /interface vlan add name="vlan9" comment="a \\"b\\" \\$c" } on-error={ :log error '
-        '"sharpwire rollback r1: op 3 failed: + /interface/vlan name=vlan9 comment=\\"a \\"b\\" \\$c\\"" }',
+        '"sharpwire rollback r1: op 3 failed: + /interface/vlan name=vlan9 comment=\\"a \\\\\\"b\\\\\\" \\$c\\"" }',
         ':do { /interface bonding set [find name="bonding1"] !mlag-id mtu="1500" } on-error={ :log error '
         '"sharpwire rollback r1: op 4 failed: ~ /interface/bonding name=bonding1: mlag-id: (default) -> (default), '
         'mtu: (default) -> (default)" }',

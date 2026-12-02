@@ -46,7 +46,9 @@ MESSAGES = {
 
 async def _viewer(request: Request, session: Session) -> Person | None:
     row = await sessions.find(session, request.cookies.get(SESSION_COOKIE))
-    return None if row is None else Person(name=row.name, session_id=row.id, csrf_token=row.csrf_token)
+    if row is None:
+        return None
+    return Person(name=row.name, session_id=row.id, csrf_token=row.csrf_token, subject=row.subject)
 
 
 def _to_login(request: Request) -> RedirectResponse:

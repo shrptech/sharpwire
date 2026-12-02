@@ -8,6 +8,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.config import get_settings
 from app.models.audit import AuditLog
 from app.models.session import LoginState, UserSession
 from app.services import oidc
@@ -160,3 +161,136 @@ async def test_a_discovery_document_naming_another_issuer_is_refused() -> None:
             await oidc.endpoints(http, "https://idm.example/oauth2/openid/sw")
         with pytest.raises(oidc.OidcError, match="must be HTTPS"):
             await oidc.endpoints(http, "http://idm.example/oauth2/openid/sw")
+
+
+# --- What the security review found --------------------------------------------------------------------------------
+
+
+async def test_a_callback_from_another_browser_is_refused(
+    browser: httpx.AsyncClient, kanidm: FakeKanidm, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    start = await browser.get("/login")
+    back = kanidm.authorize(start.headers["location"])
+    async with httpx.AsyncClient(transport=browser._transport, base_url=str(browser.base_url)) as other:
+        response = await other.get(back)
+    assert response.status_code == 400 and response.json()["error_code"] == "login_expired"
+    async with session_factory() as s:
+        assert await s.scalar(select(UserSession)) is None
+
+
+async def test_logins_in_flight_are_capped(
+    browser: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import sessions
+
+    monkeypatch.setattr(sessions, "MAX_LOGINS_IN_FLIGHT", 2)
+    assert (await browser.get("/login")).status_code == 303
+    assert (await browser.get("/login")).status_code == 303
+    third = await browser.get("/login")
+    assert third.status_code == 429 and third.json()["error_code"] == "too_many_logins"
+
+
+async def test_the_audit_log_records_kanidms_subject_and_refused_logins(
+    browser: httpx.AsyncClient, kanidm: FakeKanidm, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    kanidm.claims["groups"] = []
+    await log_in(browser, kanidm)
+    kanidm.claims["groups"] = ["sharpwire@idm.test.invalid"]
+    await log_in(browser, kanidm)
+    async with session_factory() as s:
+        entries = [
+            (a.action, a.actor, a.actor_subject)
+            for a in await s.scalars(select(AuditLog).order_by(AuditLog.occurred_at))
+        ]
+    subject = "00000000-aaaa-bbbb-cccc-000000000001"
+    assert entries == [("login_refused", "ada", subject), ("login", "ada", subject)]
+
+
+async def test_a_new_login_ends_the_session_it_replaces(
+    browser: httpx.AsyncClient, kanidm: FakeKanidm, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    await log_in(browser, kanidm)
+    first = browser.cookies.get("sharpwire_session")
+    await log_in(browser, kanidm)
+    async with session_factory() as s:
+        assert len(list(await s.scalars(select(UserSession)))) == 1
+    browser.cookies.set("sharpwire_session", first or "", domain="sharpwire.test.invalid")
+    assert (await browser.get("/me")).status_code == 401
+
+
+async def test_pages_arent_cached_and_https_is_strict(browser: httpx.AsyncClient, kanidm: FakeKanidm) -> None:
+    await log_in(browser, kanidm)
+    me = await browser.get("/me")
+    assert me.headers["cache-control"] == "no-store" and "max-age" in me.headers["strict-transport-security"]
+    css = await browser.get("/static/app.css")
+    assert "cache-control" not in css.headers or css.headers["cache-control"] != "no-store"
+
+
+def test_x_real_ip_is_believed_only_from_a_trusted_proxy() -> None:
+    from starlette.requests import Request
+
+    from app.api._audit import client_ip
+
+    def request(peer: str, header: str | None) -> Request:
+        headers = [(b"x-real-ip", header.encode())] if header else []
+        return Request({"type": "http", "headers": headers, "client": (peer, 1234)})
+
+    assert client_ip(request("127.0.0.1", "192.0.2.7")) == "192.0.2.7"
+    assert client_ip(request("198.51.100.9", "192.0.2.7")) == "198.51.100.9"
+    assert client_ip(request("127.0.0.1", "10.0.0.1 <b>forged</b>")) == "127.0.0.1"
+
+
+def test_public_url_must_be_https_off_localhost() -> None:
+    from pydantic import ValidationError
+
+    from app.config import Settings
+
+    with pytest.raises(ValidationError, match="PUBLIC_URL must be https"):
+        Settings(public_url="http://sharpwire.example.org")
+    assert Settings(public_url="http://localhost:8000").public_url == "http://localhost:8000"
+
+
+async def test_a_local_http_issuer_still_needs_local_endpoints() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "issuer": "http://localhost:8443/oauth2/openid/sw",
+                "authorization_endpoint": "http://localhost:8443/a",
+                "token_endpoint": "http://elsewhere.example/token",
+                "jwks_uri": "http://localhost:8443/j",
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+        with pytest.raises(oidc.OidcError, match="token_endpoint that isn't HTTPS"):
+            await oidc.endpoints(http, "http://localhost:8443/oauth2/openid/sw")
+
+
+async def test_the_worker_tick_cleans_up_old_logins_and_sessions(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.jobs import worker
+
+    async with session_factory.begin() as s:
+        s.add(
+            LoginState(
+                state="old",
+                code_verifier="v",
+                nonce="n",
+                browser_hash="h",
+                created_at=datetime.now(UTC) - timedelta(hours=1),
+            )
+        )
+        s.add(
+            UserSession(
+                token_hash="t",
+                csrf_token="c",
+                name="ada",
+                subject="x",
+                expires_at=datetime.now(UTC) - timedelta(seconds=1),
+            )
+        )
+    await worker.tick(session_factory, get_settings())
+    async with session_factory() as s:
+        assert await s.scalar(select(LoginState)) is None and await s.scalar(select(UserSession)) is None

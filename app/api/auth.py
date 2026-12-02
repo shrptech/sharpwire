@@ -7,12 +7,13 @@ the `sharpwire` group, then opens a server-side session in an HttpOnly cookie. E
 
 import logging
 import secrets
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import RedirectResponse
 
-from app.api._audit import client
+from app.api._audit import client, client_ip
 from app.api._deps import SESSION_COOKIE, Http, Person, PersonDep, Session, SettingsDep
 from app.errors import AppHTTPException
 from app.models.session import UserSession
@@ -21,6 +22,8 @@ from app.services import audit, oidc, sessions
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["auth"])
+
+LOGIN_COOKIE = "sharpwire_login"
 
 
 def _redirect_uri(public_url: str) -> str:
@@ -39,7 +42,12 @@ async def login(
         ) from exc
     verifier, challenge = oidc.pkce_pair()
     nonce = secrets.token_urlsafe(32)
-    state = await sessions.start_login(session, verifier, nonce, next)
+    try:
+        state, browser = await sessions.start_login(session, verifier, nonce, next)
+    except sessions.TooManyLogins as exc:
+        raise AppHTTPException(
+            429, "Too many logins are in progress. Try again in a few minutes.", error_code="too_many_logins"
+        ) from exc
     await session.commit()
     url = oidc.authorization_url(
         ep,
@@ -49,7 +57,18 @@ async def login(
         nonce=nonce,
         challenge=challenge,
     )
-    return RedirectResponse(url, status_code=303)
+    response = RedirectResponse(url, status_code=303)
+    # Binds the login to this browser: only it can finish the login it started (login CSRF).
+    response.set_cookie(
+        LOGIN_COOKIE,
+        browser,
+        max_age=int(sessions.LOGIN_STATE_TTL.total_seconds()),
+        httponly=True,
+        secure=settings.public_url.startswith("https://"),
+        samesite="lax",
+        path="/auth/callback",
+    )
+    return response
 
 
 @router.get("/auth/callback")
@@ -62,7 +81,7 @@ async def callback(
     code: str = "",
     error: str = "",
 ) -> RedirectResponse:
-    login = await sessions.take_login(session, state) if state else None
+    login = await sessions.take_login(session, state, request.cookies.get(LOGIN_COOKIE)) if state else None
     await session.commit()
     if error or not code:
         raise AppHTTPException(400, "Kanidm didn't log you in. Try again.", error_code="login_failed")
@@ -86,24 +105,41 @@ async def callback(
         # The reason goes to the log, never to the browser.
         logger.warning("Login failed", exc_info=True)
         raise AppHTTPException(400, "The login couldn't be verified. Try again.", error_code="login_failed") from exc
-    name = oidc.person_name(claims)
+    try:
+        name = oidc.person_name(claims)
+    except oidc.OidcError as exc:
+        logger.warning("Login failed", exc_info=True)
+        raise AppHTTPException(400, "The login couldn't be verified. Try again.", error_code="login_failed") from exc
+    subject = str(claims["sub"])
     if not oidc.in_group(claims, settings.oidc_group):
+        logger.warning("Login refused: %s (sub %s) isn't in %s", name, subject, settings.oidc_group)
+        refused = Person(name=name, subject=subject)
+        await audit.record(
+            session, client(request, refused), "login_refused", "login", uuid.uuid4(), {"group": settings.oidc_group}
+        )
+        await session.commit()
         raise AppHTTPException(
             403,
             f"{name} isn't in the Kanidm group {settings.oidc_group}. Ask an admin to add you.",
             error_code="not_in_group",
         )
+    # A new login ends the session this browser had, so a session never outlives the one that replaced it.
+    old = await sessions.find(session, request.cookies.get(SESSION_COOKIE))
+    if old is not None:
+        await sessions.end(session, old)
     token, row = await sessions.create(
         session,
         name=name,
-        subject=str(claims.get("sub", "")),
+        subject=subject,
         hours=settings.session_hours,
-        ip_address=request.headers.get("x-real-ip") or (request.client.host if request.client else None),
+        ip_address=client_ip(request),
         user_agent=request.headers.get("user-agent"),
     )
-    await audit.record(session, client(request, Person(name=name, session_id=row.id)), "login", "session", row.id)
+    person = Person(name=name, session_id=row.id, subject=subject)
+    await audit.record(session, client(request, person), "login", "session", row.id)
     await session.commit()
     response = RedirectResponse(login.next_path, status_code=303)
+    response.delete_cookie(LOGIN_COOKIE, path="/auth/callback")
     response.set_cookie(
         SESSION_COOKIE,
         token,

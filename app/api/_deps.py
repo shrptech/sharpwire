@@ -47,6 +47,8 @@ class Person:
     name: str
     session_id: uuid.UUID | None = None
     csrf_token: str = ""
+    # The person's id at Kanidm, for the audit log.
+    subject: str = ""
 
 
 async def require_person(request: Request, session: Session) -> Person:
@@ -65,7 +67,7 @@ async def require_person(request: Request, session: Session) -> Person:
             sent = value if isinstance(value, str) else None
         if not sent or not hmac.compare_digest(sent.encode(), row.csrf_token.encode()):
             raise AppHTTPException(403, "The page was out of date. Reload it and try again.", error_code="csrf_failed")
-    return Person(name=row.name, session_id=row.id, csrf_token=row.csrf_token)
+    return Person(name=row.name, session_id=row.id, csrf_token=row.csrf_token, subject=row.subject)
 
 
 PersonDep = Annotated[Person, Depends(require_person)]

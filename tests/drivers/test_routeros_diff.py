@@ -937,3 +937,20 @@ def test_the_same_address_on_another_interface_stops_the_plan() -> None:
     gateway["interface"] = "vlan200"
     with pytest.raises(LiveStateError, match=r"198\.51\.100\.1/26 is on vlan200 on the device"):
         plan_core(NETWORK, CORE_A, live)
+
+
+def test_a_value_cant_fake_the_diffs_layout() -> None:
+    from app.schemas.plan import Op
+
+    op = Op(
+        action="set",
+        path="interface/vlan",
+        key={"name": "vlan200"},
+        fields={"comment": 'x" -> "y"\n- /ip/firewall/filter chain=input‮'},
+    )
+    line = op.describe()
+    assert "\n" not in line and "‮" not in line
+    assert (
+        line
+        == '~ /interface/vlan name=vlan200: comment: (default) -> "x\\" -> \\"y\\"\\n- /ip/firewall/filter chain=input\\u202e"'
+    )

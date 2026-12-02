@@ -114,3 +114,8 @@ async def test_a_refusal_names_the_scheme_and_bad_input_keeps_the_error_shape(ap
 async def test_the_schema_isnt_served(api: httpx.AsyncClient) -> None:
     for path in ("/openapi.json", "/docs", "/redoc"):
         assert (await api.get(path)).status_code == 404
+
+
+async def test_a_huge_webhook_body_is_refused_before_it_is_read(api: httpx.AsyncClient) -> None:
+    response = await api.post("/hooks/netbox", content=b"x" * (1024 * 1024 + 1), headers={"X-Hook-Signature": "0"})
+    assert response.status_code == 413 and response.json()["error_code"] == "body_too_large"
