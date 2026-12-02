@@ -98,6 +98,9 @@ class FakeDevice:
     async def add(self, path: str, fields: dict[str, str]) -> dict[str, str]:
         self._check(f"add {path} {fields}")
         row = {".id": f"*{next(self.ids):X}", **{k: v for k, v in fields.items() if k != "place-before"}}
+        if path == "system/scheduler" and "start-date" in fields:
+            # RouterOS shows when a one-shot fires; a test can shift it, as a clock step would.
+            row["next-run"] = f"{fields['start-date']} {fields['start-time']}"
         if path.startswith("interface/"):
             row.setdefault("running", "true")
         self.state.setdefault(path, []).append(row)

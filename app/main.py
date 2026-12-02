@@ -16,6 +16,7 @@ def create_app() -> FastAPI:
     for module in (auth, targets, plans, runs, alerts, audit, hooks):
         app.include_router(module.router)
     app.include_router(alerts.router_changes)
+    app.include_router(runs.router_changes)
     app.include_router(ui.router)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 

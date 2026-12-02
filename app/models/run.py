@@ -40,3 +40,7 @@ class Run(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     # Who asked for it, once there's login (step 5d).
     requested_by: Mapped[str | None] = mapped_column(String)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A run that changed the device and didn't end kept blocks the core pair until it's settled: by the target
+    # reading in sync with NetBox afterwards (`settled_by` "reconcile"), or by a person who checked the device.
+    settled_by: Mapped[str | None] = mapped_column(String)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

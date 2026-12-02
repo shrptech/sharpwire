@@ -17,6 +17,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
 from app.api import plans as plans_api
+from app.api import runs as runs_api
 from app.api._audit import client
 from app.api._deps import SESSION_COOKIE, Person, Session, require_person
 from app.errors import AppHTTPException
@@ -26,6 +27,7 @@ from app.models.plan import Plan
 from app.models.run import Run
 from app.models.target import Target
 from app.services import alerts, audit, sessions
+from app.services import runs as run_service
 
 router = APIRouter(include_in_schema=False)
 templates = Jinja2Templates(directory=Path(__file__).parent.parent / "templates")
@@ -38,6 +40,7 @@ MESSAGES = {
     "plan_not_found": "There's no such plan.",
     "alert_not_found": "There's no such alert.",
     "csrf_failed": "The page was out of date. Try again.",
+    "run_not_unsettled": "That run doesn't need settling.",
 }
 
 
@@ -126,7 +129,17 @@ async def run_page(request: Request, session: Session, run_id: uuid.UUID) -> Res
     names = sorted(set(run.baseline) | set(run.health))
     checks = [_check(n, run.baseline.get(n, "-"), run.health.get(n, "-"), bool(run.health)) for n in names]
     removed = json.dumps(run.removed_rows, indent=2) if run.removed_rows else ""
-    return await _page(request, session, person, "run.html", run=run, target=target, checks=checks, removed=removed)
+    return await _page(
+        request,
+        session,
+        person,
+        "run.html",
+        run=run,
+        target=target,
+        checks=checks,
+        removed=removed,
+        needs_settling=run_service.needs_settling(run),
+    )
 
 
 def _check(name: str, before: str, after: str, measured: bool) -> dict[str, Any]:
@@ -201,6 +214,18 @@ async def plan_action(request: Request, session: Session, plan_id: uuid.UUID, ac
     except AppHTTPException as exc:
         return RedirectResponse(f"/plans/{plan_id}?error={exc.error_code}", status_code=303)
     return RedirectResponse(f"/plans/{plan_id}", status_code=303)
+
+
+@router.post("/runs/{run_id}/settle")
+async def run_settle(request: Request, session: Session, run_id: uuid.UUID) -> Response:
+    person = await _actor(request, session)
+    if isinstance(person, RedirectResponse):
+        return person
+    try:
+        await runs_api.settle(session, request, person, run_id)
+    except AppHTTPException as exc:
+        return RedirectResponse(f"/runs/{run_id}?error={exc.error_code}", status_code=303)
+    return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
 
 @router.post("/alerts/{alert_id}/ack")

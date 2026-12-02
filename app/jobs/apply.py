@@ -31,11 +31,9 @@ from app.models.run import Run
 from app.models.target import Target
 from app.services import alerts, plans
 from app.services.netbox import NetBoxError
+from app.services.runs import unsettled_run
 
 logger = logging.getLogger(__name__)
-
-# A run that changed the device and didn't end kept: the pair isn't healthy until a person has looked.
-UNSETTLED = ("applying", "rolled_back", "rollback_failed", "interrupted")
 
 
 class ApplyRefused(Exception):
@@ -67,10 +65,10 @@ def run_name(run: Run) -> str:
 
 
 async def request(session: AsyncSession, plan: Plan) -> None:
-    """Queue the apply of an approved plan. The job finds the plan by its target."""
+    """Queue the apply of this approved plan, and only this one."""
     if plan.status != "approved":
         raise ApplyRefused("Only an approved plan can be applied.")
-    await queue.enqueue(session, "apply", target_id=plan.target_id)
+    await queue.enqueue(session, "apply", target_id=plan.target_id, plan_id=plan.id)
 
 
 async def run(
@@ -78,17 +76,41 @@ async def run(
     source: Sources,
     target_id: uuid.UUID,
     *,
+    plan_id: uuid.UUID | None = None,
     clock: Clock | None = None,
 ) -> Run:
-    """Apply the target's approved plan. Raises ApplyRefused when nothing could start; otherwise returns the run."""
+    """Apply the plan a person asked to apply. Raises ApplyRefused when nothing could start, after raising an alert
+    that says why; otherwise returns the run."""
     engine = session_factory.kw["bind"]
-    async with engine.connect() as lock:
-        if not await _try_lock(lock, target_id):
-            raise ApplyRefused("Another apply to this target is running. Wait for it to finish.")
-        try:
-            return await _apply(session_factory, source, target_id, lock, clock)
-        finally:
-            await _unlock(lock, target_id)
+    try:
+        async with engine.connect() as lock:
+            if not await _try_lock(lock, target_id):
+                raise ApplyRefused("Another apply to this target is running. Wait for it to finish.")
+            try:
+                return await _apply(session_factory, source, target_id, plan_id, lock, clock)
+            finally:
+                await _unlock(lock, target_id)
+    except ApplyRefused as exc:
+        await _refusal_alert(session_factory, target_id, plan_id, exc.detail)
+        raise
+
+
+async def _refusal_alert(
+    session_factory: async_sessionmaker[AsyncSession], target_id: uuid.UUID, plan_id: uuid.UUID | None, detail: str
+) -> None:
+    """An apply that couldn't even start still tells the operator, on the target's refusal topic."""
+    async with session_factory.begin() as session:
+        target = await session.get(Target, target_id)
+        name = target.name if target else str(target_id)
+        await alerts.raise_alert(
+            session,
+            dedup_key=f"target:{name}:apply-refused:{plan_id}:{detail}"[:500],
+            topic=f"target:{name}:apply-refused",
+            severity="warning",
+            message=f"An apply to {name} didn't start: {detail}",
+            target_id=target.id if target else None,
+            plan_id=plan_id,
+        )
 
 
 async def _refuse_run(session: AsyncSession, target: Target, plan: Plan, detail: str) -> Run:
@@ -97,8 +119,9 @@ async def _refuse_run(session: AsyncSession, target: Target, plan: Plan, detail:
     session.add(run)
     await alerts.raise_alert(
         session,
-        dedup_key=f"target:{target.name}:apply:refused:{plan.id}",
-        topic=f"target:{target.name}:apply",
+        dedup_key=f"target:{target.name}:apply-refused:{plan.id}",
+        # Its own topic: a refusal must never supersede the critical alert of a run that went wrong.
+        topic=f"target:{target.name}:apply-refused",
         severity="warning",
         message=f"Applying plan {plan.id} to {target.name} was refused: {detail}",
         target_id=target.id,
@@ -108,8 +131,19 @@ async def _refuse_run(session: AsyncSession, target: Target, plan: Plan, detail:
     return run
 
 
+def _unsettled_message(name: str, run: Run) -> str:
+    return (
+        f"{name}'s last apply ended {run.status.replace('_', ' ')} and isn't settled. Check {name}, then settle the "
+        "run: mark it settled on its page, or make NetBox and the device agree so it reads in sync."
+    )
+
+
 async def _pair_problem(session: AsyncSession, lock: AsyncConnection, target: Target) -> str | None:
-    """Why the core pair isn't healthy enough for an apply to `target`, or None."""
+    """Why the core pair isn't healthy enough for an apply to `target`, or None. The target's own unsettled run counts
+    as much as the other core's."""
+    own = await unsettled_run(session, target.id)
+    if own is not None and own.status != "applying":
+        return _unsettled_message(target.name, own)
     others = [
         t
         for t in await session.scalars(select(Target).where(Target.kind == "core", Target.present.is_(True)))
@@ -119,13 +153,9 @@ async def _pair_problem(session: AsyncSession, lock: AsyncConnection, target: Ta
         if not await _try_lock(lock, other.id):
             return f"{other.name} is being applied. Apply one core at a time."
         await _unlock(lock, other.id)
-        last = await session.scalar(
-            select(Run).where(Run.target_id == other.id).order_by(Run.created_at.desc()).limit(1)
-        )
-        if last is not None and last.status in UNSETTLED:
-            return (
-                f"{other.name}'s last apply ended {last.status.replace('_', ' ')}. Check it and settle its plan first."
-            )
+        last = await unsettled_run(session, other.id)
+        if last is not None:
+            return _unsettled_message(other.name, last)
         if other.managed and other.last_error:
             return f"{other.name} can't be read ({other.last_error}). The pair must be healthy first."
     if await alerts.open_alerts(session, "fabric:vrrp-master"):
@@ -137,6 +167,7 @@ async def _apply(
     session_factory: async_sessionmaker[AsyncSession],
     source: Sources,
     target_id: uuid.UUID,
+    plan_id: uuid.UUID | None,
     lock: AsyncConnection,
     clock: Clock | None,
 ) -> Run:
@@ -144,9 +175,15 @@ async def _apply(
         target = await session.get(Target, target_id)
         if target is None:
             raise ApplyRefused("That target doesn't exist.")
-        plan = await session.scalar(select(Plan).where(Plan.target_id == target_id, Plan.status == "approved"))
-        if plan is None:
-            raise ApplyRefused(f"{target.name} has no approved plan.")
+        # Exactly the plan a person asked to apply: never another plan approved for the target meanwhile.
+        plan = await session.get(Plan, plan_id) if plan_id is not None else None
+        if plan is None or plan.target_id != target_id:
+            raise ApplyRefused(f"No plan was asked to be applied to {target.name}.")
+        if plan.status != "approved" or plan.apply_requested_at is None:
+            raise ApplyRefused(
+                f"The plan asked to be applied to {target.name} is {plan.status} now, so it wasn't applied. "
+                "Check its page."
+            )
         problem = None
         if target.kind != "core":
             problem = "Leafs are applied from build step 7, after the hardware spikes. Apply it by hand for now."
@@ -245,6 +282,11 @@ async def _finish(
         run = await session.get(Run, run_id, with_for_update=True)
         plan = await session.get(Plan, plan_id, with_for_update=True)
         assert run is not None and plan is not None
+        if run.status != "applying":
+            # Recovery took it for a dead worker's (the lock connection dropped): keep both records.
+            run.log = [*run.log, f"the apply itself ended {status}: {detail}"]
+            await session.flush()
+            return run
         run.status, run.detail, run.finished_at = status, detail, datetime.now(UTC)
         for key, value in record.items():
             setattr(run, key, value)
@@ -327,7 +369,7 @@ async def _rollback_state(source: Sources, target: Target, name: str) -> str:
         return "Its rollback is still armed and fires at its time or at the next boot, unless it's removed by hand."
     if scripts:
         return "Its rollback script is there but not armed: the change may be in place. Check the device."
-    return "Nothing was armed, so nothing was changed."
+    return "Nothing is armed: the device is either as it was or as planned. The next reconcile shows which."
 
 
 async def _interrupted(

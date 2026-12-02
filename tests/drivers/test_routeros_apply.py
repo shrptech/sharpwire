@@ -243,3 +243,126 @@ async def test_a_field_set_to_none_goes_back_to_its_default(fields: dict, expect
     device = FakeDevice(device_view(DESIRED))
     await write(device, Op(action="set", path="interface/bonding", key={"name": "bonding1"}, fields=fields))
     assert device.writes == expected
+
+
+# --- What the branch review found ------------------------------------------------------------------------------
+
+
+async def test_leftover_rollback_entries_refuse_the_apply() -> None:
+    device, run = setup()
+    await device.add("system/scheduler", {"name": "sharpwire-rb-old-boot", "start-time": "startup"})
+    result = await run()
+    assert result.status == "refused" and "sharpwire-rb-old-boot" in result.detail
+    assert device.writes == ["add system/scheduler {'name': 'sharpwire-rb-old-boot', 'start-time': 'startup'}"]
+
+
+async def test_a_timer_that_wouldnt_fire_at_t_plus_n_refuses_and_cleans_up() -> None:
+    device, run = setup()
+    original = device.add
+
+    async def clock_stepped(path: str, fields: dict) -> dict:
+        row = await original(path, fields)
+        if "next-run" in row:
+            row["next-run"] = "2026-12-02 13:05:00"  # an hour later than armed, as after a clock step
+        return row
+
+    device.add = clock_stepped  # type: ignore[method-assign]
+    result = await run()
+    assert result.status == "refused" and "wouldn't fire the rollback at T+N" in result.detail
+    assert armed(device) == [] and device.state["system/script"] == []
+
+
+async def test_a_write_that_times_out_while_arming_is_cleaned_up() -> None:
+    from app.drivers.routeros.client import RouterOSTimeout
+
+    device, run = setup()
+    original = device.add
+
+    async def stored_then_timed_out(path: str, fields: dict) -> dict:
+        row = await original(path, fields)
+        if fields.get("name", "").endswith("-at"):
+            raise RouterOSTimeout("didn't answer in time. A write may still have happened.")
+        return row
+
+    device.add = stored_then_timed_out  # type: ignore[method-assign]
+    result = await run()
+    assert result.status == "refused" and "what was written is gone" in result.detail
+    assert armed(device) == [] and device.state["system/script"] == []
+
+
+async def test_a_rollback_that_leaves_the_device_otherwise_is_rollback_failed() -> None:
+    device, run = setup()
+    device.fail_on.add("add ipv6/address")
+    device.inverse_ops = []  # the script runs and marks itself, but restores nothing
+    result = await run()
+    assert result.status == "rollback_failed" and "only in part" in result.detail
+
+
+async def test_no_export_means_nothing_to_restore_from() -> None:
+    device, run = setup()
+
+    async def failed_export() -> str:
+        return "failure: not enough permissions"
+
+    device.export = failed_export  # type: ignore[method-assign]
+    result = await run()
+    assert result.status == "refused" and "export didn't come back" in result.detail
+    assert device.writes == []
+
+
+async def test_kept_stays_kept_when_tidying_up_fails() -> None:
+    from app.drivers.routeros.client import RouterOSError
+
+    device, run = setup()
+    original = device.remove
+
+    async def script_removal_fails(path: str, key: dict) -> None:
+        if path == "system/script":
+            raise RouterOSError("didn't answer")
+        await original(path, key)
+
+    device.remove = script_removal_fails  # type: ignore[method-assign]
+    result = await run()
+    assert result.status == "kept" and in_sync(device) and armed(device) == []
+    assert "the spent rollback script is still on the device" in result.log
+
+
+async def test_a_device_that_cant_be_reached_rolls_itself_back_and_is_checked_after_t_plus_n() -> None:
+    from app.drivers.routeros.client import RouterOSError
+
+    device, run = setup()
+    before = fingerprint(device.state, CORE_MENUS)
+    reachable = True
+    original_execute = device.execute
+
+    async def lost(script: str) -> str:
+        if not reachable:
+            raise RouterOSError("didn't answer (ConnectTimeout)")
+        return await original_execute(script)
+
+    original_rows = device.rows
+
+    async def rows(path: str, key: dict | None = None, fields: tuple[str, ...] = ()) -> list:
+        if not reachable and device.timer.t < 300:
+            raise RouterOSError("didn't answer (ConnectTimeout)")
+        return await original_rows(path, key, fields)
+
+    async def cut_on_health(seconds: float) -> None:
+        nonlocal reachable
+        reachable = False  # the change cut sharpwire's own session
+        device.timer.t += seconds
+        device.tick()
+
+    device.execute = lost  # type: ignore[method-assign]
+    device.rows = rows  # type: ignore[method-assign]
+    run.clock.sleep = cut_on_health
+    result = await run()
+    assert result.status == "rolled_back", result.log
+    assert "rolled itself back at T+N" in result.detail
+    assert fingerprint(device.state, CORE_MENUS) == before
+
+
+def test_an_uptime_that_cant_be_read_is_up_not_restarted() -> None:
+    before = {"bgp a": "up 3600"}
+    assert regressions(before, {"bgp a": "up"}, 30, set()) == []
+    assert regressions({"bgp a": "up"}, {"bgp a": "down"}, 30, set()) == ["bgp a is down"]

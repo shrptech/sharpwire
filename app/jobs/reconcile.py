@@ -30,7 +30,7 @@ from app.intent.models import Network
 from app.models.run import Run
 from app.models.target import Target
 from app.schemas.plan import PlanDraft
-from app.services import alerts, plans, targets
+from app.services import alerts, plans, runs, targets
 from app.services.netbox import NetBoxError, fetch_intent_snapshot, latest_change_id
 
 logger = logging.getLogger(__name__)
@@ -116,6 +116,9 @@ async def _drift(session: AsyncSession, target: Target, draft: PlanDraft, change
     if plan is None or plan.status == "rejected":
         # In sync, or drift a person rejected: nothing to raise.
         await alerts.withdraw(session, _topic(target, "drift"))
+        if plan is None and await runs.settle_in_sync(session, target.id):
+            # A failed apply is settled once the target reads as NetBox says: the pair may be applied again.
+            await alerts.withdraw(session, _topic(target, "apply"))
         return
     count = len(plan.ops)
     message = f"{target.name} differs from NetBox: {count} change{'s' if count != 1 else ''} in plan {plan.id}."
@@ -182,6 +185,12 @@ async def _run(session_factory: async_sessionmaker[AsyncSession], source: Source
     async with session_factory() as session:
         applying = set(await session.scalars(select(Run.target_id).where(Run.status == "applying")))
     for target in (t for t in present if t.managed):
+        async with session_factory() as session:
+            # An apply may have started since the run began: look again, right before reading the target.
+            if await session.scalar(
+                select(Run.id).where(Run.target_id == target.id, Run.status == "applying").limit(1)
+            ):
+                applying.add(target.id)
         if target.id in applying:
             # Mid-apply, a target is neither as it was nor as planned: its plan is the apply's to settle.
             logger.info("Reconcile skips %s: an apply is in progress", target.name)

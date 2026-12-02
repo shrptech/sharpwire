@@ -22,6 +22,8 @@ class RunResponse(BaseModel):
     requested_by: str | None
     created_at: datetime
     finished_at: datetime | None
+    settled_by: str | None
+    settled_at: datetime | None
 
 
 class RunPage(BaseModel):

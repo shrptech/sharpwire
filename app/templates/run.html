@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status, when %}
+{% from "_macros.html" import status, when, csrf %}
 {% block title %}Run on {{ target.name }}{% endblock %}
 {% block main %}
 <h1>Apply to {{ target.name }} {{ status(run.status) }}</h1>
@@ -9,6 +9,11 @@
   <dt>Started</dt><dd>{{ when(run.created_at) }}</dd>
   <dt>Finished</dt><dd>{{ when(run.finished_at) if run.finished_at else 'still running' }}</dd>
 </dl>
+{% if needs_settling %}
+<div class="box bad">This run changed {{ target.name }} and didn't end kept, so neither core is applied until it's settled. It settles by itself once {{ target.name }} reads in sync with NetBox. If you've checked the device and it's as it should be, mark it settled.
+<form method="post" action="/runs/{{ run.id }}/settle">{{ csrf(person) }}<button>Mark settled</button></form></div>
+{% elif run.settled_by %}<div class="box">Settled by {{ run.settled_by }}, {{ when(run.settled_at) }}.</div>
+{% endif %}
 {% if run.detail %}<div class="box {{ 'ok' if run.status == 'kept' else 'bad' if run.status in ('rolled_back', 'rollback_failed', 'interrupted') else 'warn' }}">{{ run.detail }}</div>{% endif %}
 
 <h2>Log</h2>

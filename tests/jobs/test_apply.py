@@ -1,5 +1,6 @@
 """The apply job and crash recovery, on the test database, against in-memory devices (tests/drivers/routeros_fake.py)."""
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -70,11 +71,19 @@ async def approved(session_factory: async_sessionmaker[AsyncSession], fabric: Fa
         plan = await session.scalar(select(Plan).where(Plan.target_id == target.id, Plan.status == "open"))
         assert plan is not None
         plan.status = "approved"
+        plan.apply_requested_by, plan.apply_requested_at = "ada", datetime.now(UTC)
     return target, plan
 
 
-async def apply(session_factory: async_sessionmaker[AsyncSession], fabric: Fabric, target: Target) -> Run:
-    return await apply_job.run(session_factory, fabric.sources(), target.id, clock=fabric.core_a.timer)
+async def apply(
+    session_factory: async_sessionmaker[AsyncSession], fabric: Fabric, target: Target, plan: Plan | None = None
+) -> Run:
+    if plan is None:
+        async with session_factory() as s:
+            plan = await s.scalar(select(Plan).where(Plan.target_id == target.id, Plan.status == "approved"))
+    return await apply_job.run(
+        session_factory, fabric.sources(), target.id, plan_id=plan.id if plan else None, clock=fabric.core_a.timer
+    )
 
 
 async def plan_status(session_factory: async_sessionmaker[AsyncSession], plan: Plan) -> str:
@@ -221,21 +230,21 @@ async def test_a_leaf_is_refused_until_step_7(session_factory: async_sessionmake
     async with session_factory.begin() as s:
         leaf = await s.scalar(select(Target).where(Target.name == "leaf-a"))
         assert leaf is not None
-        s.add(
-            Plan(
-                target_id=leaf.id,
-                status="approved",
-                hash="h",
-                fingerprint="f",
-                ops=[],
-                inverse_ops=[],
-                diff="",
-                warnings=[],
-                guard_violations=[],
-                unmanaged=[],
-            )
+        leaf_plan = Plan(
+            target_id=leaf.id,
+            status="approved",
+            hash="h",
+            fingerprint="f",
+            ops=[],
+            inverse_ops=[],
+            diff="",
+            warnings=[],
+            guard_violations=[],
+            unmanaged=[],
+            apply_requested_at=datetime.now(UTC),
         )
-    run = await apply_job.run(session_factory, fabric.sources(), leaf.id)
+        s.add(leaf_plan)
+    run = await apply_job.run(session_factory, fabric.sources(), leaf.id, plan_id=leaf_plan.id)
     assert run.status == "refused" and "build step 7" in run.detail
 
 
@@ -247,8 +256,11 @@ async def test_no_approved_plan_is_refused_before_anything_starts(
     async with session_factory() as s:
         target = await s.scalar(select(Target).where(Target.name == "core-a"))
     assert target is not None
-    with pytest.raises(apply_job.ApplyRefused, match="no approved plan"):
+    with pytest.raises(apply_job.ApplyRefused, match="No plan was asked to be applied"):
         await apply(session_factory, fabric, target)
+    async with session_factory() as s:
+        (alert,) = await alerts.open_alerts(s, "target:core-a:apply-refused")
+    assert "didn't start" in alert.message
 
 
 async def test_a_reconcile_leaves_a_target_mid_apply_alone(session_factory: async_sessionmaker[AsyncSession]) -> None:
@@ -342,3 +354,74 @@ async def test_the_worker_runs_a_queued_apply(
 
     assert job is not None and job.kind == "apply" and job.status == "done" and job.target_id == target.id
     assert await plan_status(session_factory, plan) == "applied"
+
+
+async def test_only_the_plan_asked_for_is_applied(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    # Apply asked for plan 1; the device changes, plan 2 supersedes it and is approved, but nobody asks to apply it.
+    fabric = Fabric()
+    target, first = await approved(session_factory, fabric)
+    row(fabric.core_a.state, "interface/vlan", name="vlan200")["mtu"] = "1400"
+    await reconcile.run(session_factory, fabric.sources())
+    async with session_factory.begin() as s:
+        second = await s.scalar(select(Plan).where(Plan.status == "open", Plan.target_id == target.id))
+        assert second is not None
+        second.status = "approved"
+    with pytest.raises(apply_job.ApplyRefused, match="is superseded now, so it wasn't applied"):
+        await apply(session_factory, fabric, target, first)
+    assert fabric.core_a.writes == []
+    # Plan 2 was approved but never asked to apply, so it wasn't applied in plan 1's place.
+    async with session_factory() as s:
+        stored = await s.get(Plan, second.id)
+    assert stored is not None and stored.apply_requested_at is None
+
+
+async def test_a_refused_run_neither_hides_nor_resolves_a_failed_one(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fabric = Fabric()
+    target, plan = await approved(session_factory, fabric)
+    async with session_factory.begin() as s:
+        core_b = await s.scalar(select(Target).where(Target.name == "core-b"))
+        assert core_b is not None
+        s.add(Run(target_id=core_b.id, plan_id=plan.id, status="rollback_failed"))
+        await alerts.raise_alert(
+            s, dedup_key="target:core-b:apply:x", topic="target:core-b:apply", severity="critical", message="failed"
+        )
+    async with session_factory.begin() as s:
+        s.add(Run(target_id=core_b.id, plan_id=plan.id, status="refused"))
+    run = await apply(session_factory, fabric, target)
+    assert run.status == "refused" and run.detail.startswith("core-b's last apply ended rollback failed")
+    async with session_factory() as s:
+        assert [a.severity for a in await alerts.open_alerts(s, "target:core-b:apply")] == ["critical"]
+
+
+async def test_a_failed_run_is_settled_by_reading_in_sync_or_by_a_person(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.services import runs as run_service
+
+    fabric = Fabric()
+    target, plan = await approved(session_factory, fabric)
+    async with session_factory.begin() as s:
+        core_b = await s.scalar(select(Target).where(Target.name == "core-b"))
+        assert core_b is not None
+        failed = Run(target_id=core_b.id, plan_id=plan.id, status="rolled_back")
+        s.add(failed)
+    assert (await apply(session_factory, fabric, target)).status == "refused"
+
+    # core-b reads in sync with NetBox (it already does in the fabric): the next reconcile settles its run.
+    await reconcile.run(session_factory, fabric.sources())
+    async with session_factory() as s:
+        stored = await s.get(Run, failed.id)
+    assert stored is not None and stored.settled_by == run_service.BY_RECONCILE
+
+    # The same core's own unsettled run blocks it too, until a person settles it.
+    async with session_factory.begin() as s:
+        own = Run(target_id=target.id, plan_id=plan.id, status="interrupted")
+        s.add(own)
+    assert "core-a's last apply ended interrupted" in (await apply(session_factory, fabric, target)).detail
+    async with session_factory.begin() as s:
+        stored_own = await s.get(Run, own.id)
+        assert stored_own is not None
+        await run_service.settle(s, stored_own, "ada")
+    assert (await apply(session_factory, fabric, target)).status == "kept"

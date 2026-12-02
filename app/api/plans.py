@@ -62,7 +62,7 @@ async def decide(session: Session, request: Request, person: Person, plan_id: uu
             await approvals.reject(session, plan, person.name)
         else:
             await approvals.request_apply(session, plan, person.name)
-            await queue.enqueue(session, "apply", target_id=plan.target_id)
+            await queue.enqueue(session, "apply", target_id=plan.target_id, plan_id=plan.id)
     except approvals.ApprovalError as exc:
         await session.rollback()
         raise AppHTTPException(409, exc.detail, error_code=exc.error_code) from exc

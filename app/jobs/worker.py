@@ -92,7 +92,7 @@ async def run_one(
     try:
         if job.kind == "apply":
             assert job.target_id is not None
-            run = await apply_job.run(session_factory, source, job.target_id)
+            run = await apply_job.run(session_factory, source, job.target_id, plan_id=job.plan_id)
             logger.info("apply %s: %s", job.id, run.status)
         else:
             counts = await reconcile_job.run(session_factory, source)
