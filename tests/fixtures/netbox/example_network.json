@@ -1876,6 +1876,20 @@
       "protocol": "vrrp3"
     }
   ],
+  "public_addresses": [
+    {
+      "address": "198.51.100.1/26",
+      "role": "vrrp"
+    },
+    {
+      "address": "198.51.100.10/26",
+      "role": null
+    },
+    {
+      "address": "2001:db8:70:200::1/64",
+      "role": "vrrp"
+    }
+  ],
   "role_prefixes": [
     {
       "prefix": "198.51.100.0/24",

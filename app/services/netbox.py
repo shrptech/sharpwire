@@ -104,6 +104,18 @@ LIST_QUERIES = {
   }}""",
 }
 
+# Read after role_prefixes: every address in the public ranges, for the in-use guard.
+PUBLIC_ADDRESSES = "public_addresses"
+
+
+def public_addresses_query(ranges: list[str]) -> str:
+    return f"""
+  {PUBLIC_ADDRESSES}: ip_address_list(filters: {{parent: {_strings(tuple(ranges))}}}, {{page}}) {{
+    address
+    role
+  }}"""
+
+
 PAGE_SIZE = 1000
 
 
@@ -111,9 +123,9 @@ class NetBoxError(Exception):
     """NetBox couldn't be read. The message says what to check; the cause is chained."""
 
 
-def list_query(key: str, offset: int) -> str:
+def list_query(key: str, offset: int, body: str | None = None) -> str:
     page = f"pagination: {{offset: {offset}, limit: {PAGE_SIZE}}}"
-    return "{" + LIST_QUERIES[key].replace("{page}", page) + "\n}"
+    return "{" + (body or LIST_QUERIES[key]).replace("{page}", page) + "\n}"
 
 
 async def fetch_intent_snapshot(
@@ -132,17 +144,26 @@ async def fetch_intent_snapshot(
 async def _fetch(netbox_url: str, netbox_token: str, client: httpx.AsyncClient) -> dict[str, Any]:
     snapshot: dict[str, Any] = {}
     for key in LIST_QUERIES:
-        rows: list[Any] = []
-        # Page until NetBox returns an empty page: its MAX_PAGE_SIZE may be lower than PAGE_SIZE.
-        while True:
-            page = (await _post(netbox_url, netbox_token, client, list_query(key, len(rows)))).get(key)
-            if not isinstance(page, list):
-                raise NetBoxError("NetBox returned no data for the intent query.")
-            if not page:
-                break
-            rows += page
-        snapshot[key] = rows
+        snapshot[key] = await _list(netbox_url, netbox_token, client, key, None)
+    ranges = sorted(p["prefix"] for p in snapshot["role_prefixes"] if (p.get("role") or {}).get("slug") == "public")
+    snapshot[PUBLIC_ADDRESSES] = (
+        await _list(netbox_url, netbox_token, client, PUBLIC_ADDRESSES, public_addresses_query(ranges))
+        if ranges
+        else []
+    )
     return snapshot
+
+
+async def _list(netbox_url: str, netbox_token: str, client: httpx.AsyncClient, key: str, body: str | None) -> list[Any]:
+    rows: list[Any] = []
+    # Page until NetBox returns an empty page: its MAX_PAGE_SIZE may be lower than PAGE_SIZE.
+    while True:
+        page = (await _post(netbox_url, netbox_token, client, list_query(key, len(rows), body))).get(key)
+        if not isinstance(page, list):
+            raise NetBoxError("NetBox returned no data for the intent query.")
+        if not page:
+            return rows
+        rows += page
 
 
 async def _post(netbox_url: str, netbox_token: str, client: httpx.AsyncClient, query: str) -> dict[str, Any]:

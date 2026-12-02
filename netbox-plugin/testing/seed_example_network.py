@@ -179,6 +179,9 @@ with transaction.atomic():
         for core_name, priority in (("core-a", 200), ("core-b", 100)):
             FHRPGroupAssignment.objects.create(group=fhrp, interface=core_vlan[(core_name, vid)], priority=priority)
 
+    # A VM's address in VLAN 200, as sharpstack would record it: the public subnet is in use.
+    IPAddress.objects.create(address="198.51.100.10/26", description="vm1")
+
     # Nodes: only their bonds to the leafs matter to the network (network doc Step 3).
     for i in (1, 2, 3):
         node = device(f"pve{i}", "pve-node", server, "proxmox")

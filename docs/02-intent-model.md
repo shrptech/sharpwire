@@ -42,6 +42,7 @@ The NetBox token needs view permission on devices, interfaces, device roles, pla
 | Core bridge | `dcim.Interface` of type bridge; the LAG's `bridge` is set to it |
 | Core loopback | The IPv6 /128 `ipam.IPAddress` with role `loopback` on the virtual interface `lo`, which is the device's primary IPv6 and the address sharpwire connects to |
 | Loopback prefix | The one `ipam.Prefix` with role `loopback` tagged `sharpwire-managed`, which holds the cores' loopbacks |
+| Addresses in use | Every `ipam.IPAddress` in the public ranges (GraphQL `parent` filter), other than the FHRP groups' virtual addresses: VMs and reservations, for the in-use guard. Read after the ranges |
 | Core IPv4 VRRP source | The link-local /32 `ipam.IPAddress` on the core's VLAN interface, one per core and VLAN with an IPv4 subnet |
 | Addresses | `ipam.IPAddress` assigned to the interface, with its mask |
 | Gateway (mgmt and each public VLAN) | One `ipam.FHRPGroup` **per address family**, with protocol `vrrp3`: its group ID is the VRID and its one IP address the virtual address. The same convention as the existing groups in NetBox |
@@ -80,7 +81,7 @@ Fixed shapes and constants in code. Each has one home in code, named after the r
 Some changes are legal but risky, so the plan shows them as **warnings** that the approver must read before approving. There is no separate override step in v1, because every plan is already approved by a human ([later](later.md#overrides-and-roles)). Plans that would break the management path are a different matter: they're rejected outright by the [hard guards](03-pipeline-and-validation.md#hard-guards).
 
 Warnings are raised for changes to:
-- the leaf MLAG config, or the peer-link's VLANs;
+- the leaf MLAG config (including a new MLAG bond), or the peer-link joining or leaving a VLAN;
 - adopting a row whose hand-written comment isn't in NetBox, because it's replaced;
 - a VRRP priority, interval or preemption setting, which can move a gateway;
-- anything on a core's or leaf's mgmt path that isn't a [hard guard](03-pipeline-and-validation.md#hard-guards) (MTUs, LACP rate).
+- anything on a core's or leaf's mgmt path that isn't a [hard guard](03-pipeline-and-validation.md#hard-guards) (MTUs, LACP rate, the mgmt gateway's priority, a node's bond joining or leaving the mgmt VLAN).

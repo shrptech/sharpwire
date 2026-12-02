@@ -132,7 +132,18 @@ class _Builder:
 
         if group is None or mgmt is None or link is None or loopback is None:
             return None
+        # FHRP virtual addresses are the gateways, not addresses in use.
+        virtual = {g.virtual.ip for g in gateways}
+        in_use = sorted(
+            {
+                ip
+                for a in self.snapshot.get("public_addresses", [])
+                if a.get("role") != "vrrp" and (ip := ip_interface(a["address"]).ip) not in virtual
+            },
+            key=lambda ip: (ip.version, int(ip)),
+        )
         return Fabric(
+            public_addresses_in_use=tuple(in_use),
             mgmt_vlan_id=mgmt.vlan_id,
             core_link_vlan_id=link.vlan_id,
             vlans=tuple(vlans),

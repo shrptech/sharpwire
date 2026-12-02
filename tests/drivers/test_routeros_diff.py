@@ -126,7 +126,7 @@ def test_a_changed_field_is_set_back() -> None:
 
     assert [op.describe() for op in draft.ops] == ["~ /interface/vrrp name=vrrp200-v4: priority: 150 -> 200"]
     assert [op.describe() for op in draft.inverse_ops] == ["~ /interface/vrrp name=vrrp200-v4: priority: 200 -> 150"]
-    assert [w.code for w in draft.warnings] == []
+    assert [w.message for w in draft.warnings] == ["core-a: a gateway can move: vrrp200-v4's priority."]
     assert_converges(draft, NETWORK, live)
 
 
@@ -150,6 +150,12 @@ def test_a_new_node_adds_its_bond_and_bridge_port_then_tags_them() -> None:
     draft = plan_leaf(bigger, bigger.leafs[0], leaf_live_with_spare_port())
 
     assert (GOLDEN / "leaf-a-add-pve4.txt").read_text() == draft.diff
+    # A node's bond isn't on the controller's path: adding one is a warning, not a guard.
+    assert draft.guard_violations == ()
+    assert [w.message for w in draft.warnings] == [
+        "leaf-a: the mgmt path changes: the bonds tagged on mgmt VLAN 10.",
+        "leaf-a: the MLAG config or the peer-link changes.",
+    ]
     assert_converges(draft, bigger, leaf_live_with_spare_port(), leaf=True)
 
 
@@ -159,6 +165,8 @@ def test_a_removed_node_loses_its_tags_then_its_bridge_port_then_its_bond() -> N
     draft = plan_leaf(smaller, smaller.leafs[0], leaf_live())
 
     assert (GOLDEN / "leaf-a-remove-pve3.txt").read_text() == draft.diff
+    assert draft.guard_violations == ()
+    assert [w.code for w in draft.warnings] == ["mgmt_path", "leaf_mlag"]
     assert_converges(draft, smaller, leaf_live(), leaf=True)
 
 
@@ -510,17 +518,146 @@ def test_a_leaf_without_vlan_filtering_or_with_its_mgmt_vlan_row_replaced_is_gua
     ]
 
 
-def test_removing_a_bridge_port_that_carries_mgmt_is_guarded() -> None:
+def test_a_core_bond_on_a_leaf_is_on_the_mgmt_path_and_a_node_bond_isnt() -> None:
     live = leaf_live()
-    live["interface/bridge/port"].append(
-        {".id": "*A1", "bridge": "bridge1", "interface": "bond-old", "comment": "sharpwire"}
-    )
-    tagged = row(live, "interface/bridge/vlan", vlan_ids="10")
-    tagged["tagged"] += ",bond-old"
+    row(live, "interface/bridge/port", interface="bonding11")["frame-types"] = "admit-all"
+    row(live, "interface/bridge/port", interface="bonding101")["frame-types"] = "admit-all"
+    row(live, "interface/bonding", name="bonding102")["slaves"] = "sfp-sfpplus5"
 
     draft = plan_leaf(NETWORK, LEAF_A, live)
 
-    assert any("the bridge port bond-old on the mgmt path" in v for v in draft.guard_violations)
+    assert [v.split(",")[0] for v in draft.guard_violations] == [
+        "leaf-a: the plan changes the bridge port bonding11 on the mgmt path"
+    ]
+
+
+def test_a_core_bond_leaving_the_mgmt_vlan_is_guarded() -> None:
+    live = leaf_live()
+    vlan = row(live, "interface/bridge/vlan", vlan_ids="10")
+    vlan["tagged"] = vlan["tagged"].replace("bonding11,", "")
+
+    draft = plan_leaf(NETWORK, LEAF_A, live)
+
+    assert [v.split(",")[0] for v in draft.guard_violations] == [
+        "leaf-a: the plan changes the bridge VLAN carrying mgmt VLAN 10"
+    ]
+
+
+# --- The core's own path: loopback, core links, the mgmt gateway ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("change", "violation"),
+    [
+        (
+            lambda live: row(live, "ipv6/address", interface="lo").update(address="2001:db8:ff::9/128"),
+            "core-a: the plan changes an address on lo (2001:db8:ff::1/128)",
+        ),
+        (
+            lambda live: row(live, "ipv6/address", interface="sfp-sfpplus4").update(address="2001:db8:10:1::8/127"),
+            "core-a: the plan changes an address on sfp-sfpplus4 (2001:db8:10:1::/127)",
+        ),
+        (
+            lambda live: row(live, "ipv6/address", interface="vlan4000").update(disabled="true"),
+            "core-a: the plan changes an address on vlan4000 (2001:db8:10::/127)",
+        ),
+        (
+            lambda live: row(live, "interface/vlan", name="vlan4000").update({"vlan-id": "4001"}),
+            "core-a: the plan changes the core link vlan4000",
+        ),
+        (
+            lambda live: row(live, "interface/ethernet", name="sfp-sfpplus4").update(disabled="true"),
+            "core-a: the plan changes the direct core link sfp-sfpplus4",
+        ),
+        (
+            lambda live: row(live, "interface/vrrp", name="vrrp10-v6").update(vrid="11"),
+            "core-a: the plan changes the mgmt gateway vrrp10-v6",
+        ),
+        (
+            lambda live: row(live, "ipv6/address", interface="vrrp10-v6").update(address="2001:db8:100::9/64"),
+            "core-a: the plan changes an address on vrrp10-v6 (2001:db8:100::1/64)",
+        ),
+    ],
+)
+def test_the_cores_own_session_path_is_guarded(change: object, violation: str) -> None:
+    live = core_live()
+    change(live)  # type: ignore[operator]
+    draft = plan_core(NETWORK, CORE_A, live)
+    assert violation in [v.split(", which")[0] for v in draft.guard_violations]
+
+
+def test_the_mgmt_gateways_priority_and_the_core_links_mtu_are_warnings() -> None:
+    live = core_live()
+    row(live, "interface/vrrp", name="vrrp10-v6")["priority"] = "50"
+    row(live, "interface/vlan", name="vlan4000")["mtu"] = "1500"
+    row(live, "interface/ethernet", name="sfp-sfpplus4")["mtu"] = "1500"
+
+    draft = plan_core(NETWORK, CORE_A, live)
+
+    assert draft.guard_violations == ()
+    assert [w.message for w in draft.warnings] == [
+        "core-a: the mgmt path changes: the direct core link sfp-sfpplus4, the core link vlan4000's MTU, "
+        "the mgmt gateway vrrp10-v6.",
+        "core-a: a gateway can move: vrrp10-v6's priority.",
+    ]
+
+
+# --- In use: a public subnet with addresses in NetBox --------------------------------------------------------------
+
+
+def without_vlan200() -> Network:
+    f = NETWORK.fabric
+    fabric = f.model_copy(
+        update={
+            "vlans": tuple(v for v in f.vlans if v.vlan_id != 200),
+            "gateways": tuple(g for g in f.gateways if g.vlan_id != 200),
+        }
+    )
+    cores = tuple(
+        c.model_copy(update={"vlan_interfaces": tuple(v for v in c.vlan_interfaces if v.vlan_id != 200)})
+        for c in NETWORK.cores
+    )
+    return Network(fabric=fabric, cores=cores, leafs=NETWORK.leafs, nodes=NETWORK.nodes)
+
+
+def test_removing_a_public_vlan_in_use_is_guarded() -> None:
+    smaller = without_vlan200()
+    draft = plan_core(smaller, smaller.core_by_name["core-a"], core_live())
+    assert {op.key.get("name") for op in draft.ops if op.path in ("interface/vlan", "interface/vrrp")} == {
+        "vlan200",
+        "vrrp200-v4",
+        "vrrp200-v6",
+    }
+    assert draft.guard_violations == (
+        "core-a: the plan removes the gateway of 198.51.100.0/26, which NetBox still has 1 addresses in "
+        "(198.51.100.10 first). Remove those first, or put the subnet back in NetBox.",
+    )
+
+
+def test_removing_a_public_vlan_no_one_uses_is_allowed() -> None:
+    smaller = without_vlan200()
+    smaller = smaller.model_copy(update={"fabric": smaller.fabric.model_copy(update={"public_addresses_in_use": ()})})
+    draft = plan_core(smaller, smaller.core_by_name["core-a"], core_live())
+    assert draft.ops and draft.guard_violations == ()
+    assert_converges(draft, smaller, core_live())
+
+
+def test_moving_a_gateway_within_its_subnet_isnt_removing_it() -> None:
+    live = core_live()
+    row(live, "ip/address", interface="vrrp200-v4")["address"] = "198.51.100.62/26"
+    draft = plan_core(NETWORK, CORE_A, live)
+    assert {op.action for op in draft.ops} == {"add", "remove"}
+    assert draft.guard_violations == ()
+
+
+def test_narrowing_the_public_range_on_a_leaf_in_use_is_guarded() -> None:
+    group = NETWORK.fabric.public_group.model_copy(update={"last": 250})
+    narrower = NETWORK.model_copy(update={"fabric": NETWORK.fabric.model_copy(update={"public_group": group})})
+    draft = plan_leaf(narrower, narrower.leafs[0], leaf_live())
+    assert draft.guard_violations == (
+        "leaf-a: the plan removes the public VLAN range 200-299, while NetBox has 1 public addresses in use. "
+        "Remove those first, or put the range back in NetBox.",
+    )
 
 
 def test_a_peer_link_bridge_port_or_a_disabled_peer_link_vlan_is_a_warning_and_the_port_a_guard() -> None:

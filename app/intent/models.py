@@ -9,7 +9,7 @@ are independent, and nothing is derived from a shared host number.
 """
 
 from collections import Counter
-from ipaddress import IPv4Interface, IPv4Network, IPv6Interface, IPv6Network
+from ipaddress import IPv4Address, IPv4Interface, IPv4Network, IPv6Address, IPv6Interface, IPv6Network
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -100,6 +100,8 @@ class Fabric(_Frozen):
     # The NetBox prefix with role `loopback`.
     loopback_prefix: IPv6Network
     gateways: tuple[Gateway, ...]
+    # Every address NetBox has in the public ranges, other than the gateways' virtual ones: VMs, reservations.
+    public_addresses_in_use: tuple[IPv4Address | IPv6Address, ...] = ()
 
     @property
     def vlan_by_id(self) -> dict[int, FabricVlan]:

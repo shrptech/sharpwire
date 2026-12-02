@@ -9,7 +9,7 @@ It's also what the intent builder must produce from the NetBox snapshot of the s
 the builder's canonical order: interfaces by name, VLANs by ID, IPv6 first.
 """
 
-from ipaddress import IPv4Interface, IPv4Network, IPv6Interface, IPv6Network
+from ipaddress import IPv4Address, IPv4Interface, IPv4Network, IPv6Interface, IPv6Network
 
 from app.intent.models import (
     Core,
@@ -61,6 +61,7 @@ FABRIC = Fabric(
     public_group=PublicGroup(name="lab-public", first=200, last=299),
     public_ranges=(IPv4Network("198.51.100.0/24"), IPv6Network("2001:db8:70::/48")),
     loopback_prefix=IPv6Network("2001:db8:ff::/64"),
+    public_addresses_in_use=(IPv4Address("198.51.100.10"),),
     gateways=(
         gateway(MGMT, MGMT_NAME, 10, v6("2001:db8:100::1/64")),
         gateway(PUB, PUB_NAME, 1, IPv4Interface("198.51.100.1/26")),

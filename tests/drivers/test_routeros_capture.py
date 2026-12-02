@@ -60,10 +60,11 @@ def test_a_freshly_applied_core_differs_only_where_a_chr_cant_follow() -> None:
     assert [(u.path, u.key) for u in draft.unmanaged] == [
         ("ip/address", {"address": "192.168.88.1/24", "interface": "ether1"})
     ]
-    # The SFP+ ports carry the mgmt VLAN, so an MTU-class change on them is a warning, not a guard.
+    # The SFP+ ports carry the mgmt VLAN, and sfp-sfpplus4 is the direct core link, so an MTU-class change on them
+    # is a warning, not a guard.
     assert draft.guard_violations == ()
     assert [w.message for w in draft.warnings] == [
-        "core-a: the mgmt path changes: the port sfp-sfpplus1, the port sfp-sfpplus2."
+        "core-a: the mgmt path changes: the port sfp-sfpplus1, the port sfp-sfpplus2, the direct core link sfp-sfpplus4."
     ]
 
 
