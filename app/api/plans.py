@@ -10,6 +10,7 @@ from app.enums import PlanStatus
 from app.errors import AppHTTPException
 from app.jobs import queue
 from app.models.plan import Plan
+from app.models.target import Target
 from app.schemas.plan import PlanPage, PlanResponse
 from app.services import approvals, audit
 
@@ -37,14 +38,6 @@ async def list_plans(
     return PlanPage(items=[PlanResponse.model_validate(p) for p in rows], total=int(total or 0))
 
 
-@router.get("/{plan_id}", dependencies=TOKEN)
-async def get_plan(session: Session, plan_id: uuid.UUID) -> PlanResponse:
-    plan = await session.get(Plan, plan_id)
-    if plan is None:
-        raise AppHTTPException(404, "There's no plan with that ID.", error_code="plan_not_found")
-    return PlanResponse.model_validate(plan)
-
-
 async def _plan(session: Session, plan_id: uuid.UUID) -> Plan:
     plan = await session.get(Plan, plan_id)
     if plan is None:
@@ -52,9 +45,23 @@ async def _plan(session: Session, plan_id: uuid.UUID) -> Plan:
     return plan
 
 
+@router.get("/{plan_id}", dependencies=TOKEN)
+async def get_plan(session: Session, plan_id: uuid.UUID) -> PlanResponse:
+    return PlanResponse.model_validate(await _plan(session, plan_id))
+
+
 async def decide(session: Session, request: Request, person: Person, plan_id: uuid.UUID, action: str) -> Plan:
     """Approve, reject or apply, and the audit entry with it, in one transaction. The UI's forms use it too."""
     plan = await _plan(session, plan_id)
+    if action == "apply":
+        # Refused here, before anything is recorded or queued. The apply job refuses a leaf too.
+        target = await session.get(Target, plan.target_id)
+        if target is None or target.kind != "core":
+            raise AppHTTPException(
+                409,
+                "Leafs are applied from build step 7, after the hardware spikes. Apply it by hand for now.",
+                error_code="leaf_apply_not_built",
+            )
     try:
         if action == "approve":
             await approvals.approve(session, plan, person.name)
@@ -71,25 +78,19 @@ async def decide(session: Session, request: Request, person: Person, plan_id: uu
     return plan
 
 
-async def _decide(
-    session: Session, request: Request, person: PersonDep, plan_id: uuid.UUID, action: str
-) -> PlanResponse:
-    return PlanResponse.model_validate(await decide(session, request, person, plan_id, action))
-
-
 @router.post("/{plan_id}/approve")
 async def approve_plan(session: Session, request: Request, person: PersonDep, plan_id: uuid.UUID) -> PlanResponse:
     """Approve an open plan, after reading its diff and warnings. A plan breaking a hard guard can't be approved."""
-    return await _decide(session, request, person, plan_id, "approve")
+    return PlanResponse.model_validate(await decide(session, request, person, plan_id, "approve"))
 
 
 @router.post("/{plan_id}/reject")
 async def reject_plan(session: Session, request: Request, person: PersonDep, plan_id: uuid.UUID) -> PlanResponse:
     """Reject a plan. The same plan isn't raised again while the device and NetBox stay as they are."""
-    return await _decide(session, request, person, plan_id, "reject")
+    return PlanResponse.model_validate(await decide(session, request, person, plan_id, "reject"))
 
 
 @router.post("/{plan_id}/apply", status_code=202)
 async def apply_plan(session: Session, request: Request, person: PersonDep, plan_id: uuid.UUID) -> PlanResponse:
     """Queue the apply of an approved plan. The run shows under /api/runs."""
-    return await _decide(session, request, person, plan_id, "apply")
+    return PlanResponse.model_validate(await decide(session, request, person, plan_id, "apply"))

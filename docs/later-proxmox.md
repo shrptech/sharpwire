@@ -92,7 +92,7 @@ All three are read through the PVE API or the node helper, and only diffed. Appl
 
 **Validate** with `ifreload -a -s` (`-n` is only a preview and exits 0 even on a broken file) and `frr-reload.py --test`. The helper creates `/run/network` first, because ifupdown2 fails with a misleading "another instance is running" error without it.
 
-**Apply.** Write the files, run `sysctl --system`, then `pvesh set /nodes/<self>/network --regenerate-frr 1`. That runs the same per-node steps as an SDN apply. pvesh exits 0 even when the task fails, so the helper checks the task's status itself.
+**Apply.** Write the files, run `sysctl -e --system` (with `-e`, as the restore and `systemd-sysctl` do: without it one key this kernel doesn't have fails the apply), then `pvesh set /nodes/<self>/network --regenerate-frr 1`. That runs the same per-node steps as an SDN apply. pvesh exits 0 even when the task fails, so the helper checks the task's status itself.
 
 **`vrf_public` must exist first.** `bond0.300` needs `vrf_public`, which only exists once SDN has been applied on that node. If it's missing, ifupdown2 exits 1 but still brings `bond0.300` up in the default VRF. So the helper checks `ip link show vrf_public type vrf` before applying, and validation rejects the plan.
 
@@ -118,9 +118,14 @@ Through the `sharpwire-node` helper:
 4. Open a **new** SSH session to prove reachability, then run health checks.
 5. Disarm: remove the marker, then stop the timer. A timer left behind finds nothing armed and does nothing; the other order could leave a marker that rolls a good apply back at the next boot. Disarm fails if the rollback has fired, even partly.
 
-**When a restore fails**, the node stays armed and the restore is retried, every 30 s by the timer's unit and again at the next boot:
-- a file that can't be written fails the attempt without reloading anything, and is retried until it can be;
-- once every file is back, failed reloads (`ifreload`, sysctl, FRR) are retried for 5 attempts in all. Then the restore stops, recorded as incomplete, and the marker goes: what's left is the controller's alert and a reboot, which starts from the restored files. An FRR that's enabled but stopped (the bad config can leave it failed) is started.
+**When a restore fails**, the node stays armed. The timer's unit retries the restore every 30 s for as long as that unit exists. It doesn't survive a reboot: a boot restore runs once, and if it fails nothing retries it before the next boot, so the helper's error tells the controller to run `restore`.
+- A file that can't be written fails the attempt, and is retried until it can be.
+- Each reload needs only its own files back: `ifreload` the interfaces file, sysctl the sysctl file, FRR the two FRR files. So a file that can't be put back in `/etc/frr`, which the `frr` user can write, doesn't keep a restored interfaces file from being reloaded.
+- Each reload is tried 5 times, counted from when its files are back, and not again once it has worked. With every file back and a reload out of attempts, the restore stops, recorded as incomplete, and the marker goes: what's left is the controller's alert and a reboot, which starts from the restored files. An FRR that's enabled but stopped (the bad config can leave it failed) is started.
+- sysctl is reloaded with `sysctl -e --system`: every `sysctl.d` file in order, as at boot, skipping keys this kernel doesn't have, as `systemd-sysctl` does.
+- At boot the only step is `systemd-sysctl`. If it fails, the restore is recorded as incomplete at once and the marker goes.
+
+The restore syncs each file and directory it writes, and never calls a global `sync`, which would wait on a hung NFS or Ceph mount while the network is cut.
 
 **Known limit:** a sysctl key the bad `90-sdn.conf` set, and the snapshot's doesn't mention, stays set after a restore, at boot too. That matters once node apply exists (after v1), which is when it gets fixed.
 

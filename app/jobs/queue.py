@@ -1,19 +1,29 @@
 """The Postgres job queue: no Celery, no Redis (AGENTS.md).
 
 A job is claimed with SELECT … FOR UPDATE SKIP LOCKED, so workers never block on one another, and is held under a
-lease. A running job whose lease runs out belongs to a worker that died: it's failed, and the scheduler queues the
-work again. Each function takes the session and leaves committing to the caller.
+lease. A running job whose lease runs out belongs to a worker that died: it's failed. The scheduler queues a
+reconcile again; an apply is never run again by itself. Each function takes the session and leaves committing to the
+caller.
 """
 
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import Boolean, literal_column, select, text, update
+from sqlalchemy import Boolean, case, literal_column, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.enums import JobKind
 from app.models.job import Job
+
+STOPPED = "The worker running this job stopped."
+
+
+def stopped_error(kind: str) -> str:
+    """What a job cut short says. A reconcile is queued again by the scheduler; an apply never runs again by itself."""
+    if kind == "apply":
+        return f"{STOPPED} An apply isn't run again: check its run, then ask for it again."
+    return f"{STOPPED} It runs again on schedule."
 
 
 async def enqueue(
@@ -86,7 +96,7 @@ async def expire_leases(session: AsyncSession) -> int:
         .where(Job.status == "running", Job.lease_until < now)
         .values(
             status="failed",
-            error="The worker running this job stopped. It runs again on schedule.",
+            error=case((Job.kind == "apply", stopped_error("apply")), else_=stopped_error("reconcile")),
             finished_at=now,
             lease_until=None,
         )

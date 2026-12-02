@@ -1,0 +1,3 @@
++ /interface/vlan name=vlan201 interface=bridge1 vlan-id=201 mtu=1500 comment=sharpwire
++ /interface/vrrp name=vrrp201-v6 interface=vlan201 vrid=2 version=3 v3-protocol=ipv6 priority=200 interval=1s preemption-mode=no comment="vlan201-lab-public-201-v6 [sharpwire]"
++ /ipv6/address address=2001:db8:70:201::1/64 interface=vrrp201-v6 advertise=no comment="vlan201-lab-public-201-v6 [sharpwire]"

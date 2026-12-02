@@ -9,6 +9,7 @@ Collections are sorted (devices and interfaces by natural name, VLANs by ID, add
 NetBox data always builds the same model and renders the same config.
 """
 
+import logging
 import re
 from collections import Counter
 from collections.abc import Mapping
@@ -40,7 +41,10 @@ from app.intent.models import (
     Port,
     PublicGroup,
     VlanInterface,
+    inside,
 )
+
+logger = logging.getLogger(__name__)
 
 Snapshot = Mapping[str, Any]
 Obj = Mapping[str, Any]
@@ -73,7 +77,8 @@ class _Builder:
     fabric_vlans: dict[str, int] = field(default_factory=dict)
 
     def fail(self, problem: str) -> None:
-        self.problems.append(problem)
+        if problem not in self.problems:
+            self.problems.append(problem)
 
     def one[T](self, values: list[T], what: str) -> T | None:
         if len(values) == 1:
@@ -135,14 +140,16 @@ class _Builder:
             return None
         # The FHRP groups' own addresses are the gateways, not addresses in use. Any other address counts, VIPs too.
         virtual = {g.virtual.ip for g in gateways}
-        in_use = sorted(
-            {
-                ip
-                for a in self.snapshot.get("public_addresses", [])
-                if (ip := ip_interface(a["address"]).ip) not in virtual
-            },
-            key=lambda ip: (ip.version, int(ip)),
-        )
+        listed = {ip_interface(a["address"]).ip for a in self.snapshot["public_addresses"]}
+        # NetBox hides what the token can't view. A gateway's own address is in the public ranges, so when it's
+        # missing from them the list is incomplete, and the in-use guard would pass on addresses it can't see.
+        for g in gateways:
+            if g.virtual.ip not in listed and any(g.virtual.ip in r for r in public_ranges):
+                self.fail(
+                    f"FHRP group {g.name}'s address {g.virtual.ip} isn't among the IP addresses NetBox lists in the "
+                    "public ranges. Let the NetBox token view every IP address."
+                )
+        in_use = sorted(listed - virtual, key=lambda ip: (ip.version, int(ip)))
         return Fabric(
             public_addresses_in_use=tuple(in_use),
             mgmt_vlan_id=mgmt.vlan_id,
@@ -172,7 +179,13 @@ class _Builder:
         for a in self.snapshot["fhrp_assignments"]:
             assignments.setdefault(str(a["group"]["id"]), []).append(a)
         out = []
-        for g in sorted(self.snapshot["fhrp_group_list"], key=lambda g: g["name"]):
+        named = []
+        for g in self.snapshot["fhrp_group_list"]:
+            if not g.get("name"):
+                self.fail(f"The FHRP group with group ID {g.get('group_id')} has no name. Name it.")
+            else:
+                named.append(g)
+        for g in sorted(named, key=lambda g: g["name"]):
             if g.get("protocol") != "vrrp3":
                 self.fail(f"FHRP group {g['name']} must use protocol VRRPv3.")
                 continue
@@ -187,11 +200,20 @@ class _Builder:
                 if not iface.get("device") or iface.get("untagged_vlan") is None:
                     self.fail(f"FHRP group {g['name']} must be assigned to the cores' VLAN interfaces only.")
                     continue
+                if not iface["device"].get("name"):
+                    self.fail(f"FHRP group {g['name']} is assigned to a device with no name. Name it.")
+                    continue
                 vid = self.fabric_vlans.get(str(iface["untagged_vlan"]["id"]))
                 if vid is None:
                     self.fail(f"FHRP group {g['name']} is assigned to {iface['name']}, which isn't on a fabric VLAN.")
                     continue
                 vids.add(vid)
+                if not _is_int(a.get("priority")):
+                    self.fail(
+                        f"Set the priority of FHRP group {g['name']}'s assignment to "
+                        f"{iface['device']['name']}'s {iface['name']}."
+                    )
+                    continue
                 members.append(
                     GatewayMember(device=iface["device"]["name"], interface=iface["name"], priority=a["priority"])
                 )
@@ -220,7 +242,7 @@ class _Builder:
         ranges = sorted((ip_network(p["prefix"]) for p in prefixes), key=_net_key)
         for a in ranges:
             for b in ranges:
-                if a is not b and _inside(a, b):
+                if a is not b and inside(a, b):
                     self.fail(f"Public prefix {a} is inside public prefix {b}. Keep only one.")
         return ranges
 
@@ -330,6 +352,32 @@ class _Device:
             return None
         return sorted(out, key=lambda v: (v.vlan_id, natural_key(v.name)))
 
+    def off_bridge(self, bridge: str) -> list[str]:
+        """Reports the VLAN interfaces that aren't on the bridge: they'd be left out of the config unnoticed."""
+        elsewhere = [
+            i["name"]
+            for i in self.interfaces
+            if i["type"] == "virtual"
+            and i.get("untagged_vlan") is not None
+            and (i.get("parent") or {}).get("name") != bridge
+        ]
+        if elsewhere:
+            self.fail(f"set the parent of {', '.join(elsewhere)} to the bridge {bridge}.")
+        return elsewhere
+
+    def far_ends(self, i: Obj) -> list[Obj]:
+        """The interfaces at the far end of a port's cable. A cable to a circuit or a power port has no device and
+        name, so it doesn't count. A device without a name is reported."""
+        ends = []
+        for e in i.get("connected_endpoints") or []:
+            if not e or not e.get("name") or not e.get("device"):
+                continue
+            if not e["device"].get("name"):
+                self.fail(f"{i['name']} is cabled to a device with no name. Name it.")
+                continue
+            ends.append(e)
+        return ends
+
     def lags(self) -> list[_Lag]:
         """Every LAG, with the devices its members connect to (across patch panels)."""
         out = []
@@ -337,7 +385,7 @@ class _Device:
             if i["type"] != "lag":
                 continue
             members = [m for m in self.interfaces if (m.get("lag") or {}).get("name") == i["name"]]
-            peers = {e["device"]["name"] for m in members for e in m.get("connected_endpoints") or [] if e}
+            peers = {e["device"]["name"] for m in members for e in self.far_ends(m)}
             ok = True
             if not members:
                 self.fail(f"LAG {i['name']} has no member interfaces.")
@@ -351,6 +399,10 @@ class _Device:
             if i.get("untagged_vlan") is not None:
                 self.fail(f"remove the untagged VLAN from LAG {i['name']}: fabric bonds carry tagged VLANs only.")
                 ok = False
+            mlag_id = (i.get("custom_fields") or {}).get("mlag_id")
+            if mlag_id is not None and not _is_int(mlag_id):
+                self.fail(f"the mlag_id custom field of LAG {i['name']} must be a whole number, not {mlag_id!r}.")
+                ok = False
             ports = [self.port(m) for m in members]
             vids = [self.vid(i, v) for v in i.get("tagged_vlans") or []]
             if not ok or None in ports or None in vids:
@@ -361,7 +413,7 @@ class _Device:
                 members=tuple(p for p in ports if p is not None),
                 mtu=i["mtu"],
                 peer=next(iter(peers)) if len(peers) == 1 else None,
-                mlag_id=(i.get("custom_fields") or {}).get("mlag_id"),
+                mlag_id=mlag_id,
                 tagged_vlans=tuple(sorted(v for v in vids if v is not None)),
                 description=i.get("description") or "",
             )
@@ -373,8 +425,10 @@ class _Device:
         if i.get("mtu") is None or l2mtu is None:
             self.fail(f"set the MTU and the l2mtu custom field on {i['name']}.")
             return None
-        # Only an interface counts as a far end: a cable to a circuit or a power port has no device and name.
-        ends = [e for e in i.get("connected_endpoints") or [] if e and e.get("name") and e.get("device")]
+        if not _is_int(l2mtu):
+            self.fail(f"the l2mtu custom field on {i['name']} must be a whole number, not {l2mtu!r}.")
+            return None
+        ends = self.far_ends(i)
         far_device, far_port = (ends[0]["device"]["name"], ends[0]["name"]) if len(ends) == 1 else ("", "")
         return Port(
             name=i["name"],
@@ -400,15 +454,7 @@ class _Device:
         if lag is None or bridge is None:
             return None
         on_bridge = self.vlan_interfaces(parent=bridge["name"])
-        elsewhere = [
-            i["name"]
-            for i in self.interfaces
-            if i["type"] == "virtual"
-            and i.get("untagged_vlan") is not None
-            and (i.get("parent") or {}).get("name") != bridge["name"]
-        ]
-        if elsewhere:
-            self.fail(f"set the parent of {', '.join(elsewhere)} to the bridge {bridge['name']}.")
+        elsewhere = self.off_bridge(bridge["name"])
         if on_bridge is None or elsewhere or loopback is None or direct is None:
             return None
         return Core(
@@ -439,10 +485,13 @@ class _Device:
         found = [
             (i, ip_interface(a["address"])) for i in self.interfaces for a in _active(i) if a.get("role") == "loopback"
         ]
-        if len(found) != 1 or not isinstance(found[0][1], IPv6Interface):
+        if len(found) != 1:
             self.fail(f"a core needs exactly one active IPv6 address with role loopback, found {len(found) or 'none'}.")
             return None
         iface, address = found[0]
+        if not isinstance(address, IPv6Interface):
+            self.fail(f"its loopback {address} must be an IPv6 address.")
+            return None
         if iface["name"] != LOOPBACK:
             self.fail(f"move its loopback {address} to the interface {LOOPBACK}.")
             return None
@@ -488,8 +537,10 @@ class _Device:
         mgmt = self.vlan_interfaces(parent=bridges[0]) if len(bridges) == 1 else None
         if mgmt is not None and len(mgmt) != 1:
             self.fail(f"a leaf needs exactly one VLAN interface on its bridge (mgmt), found {len(mgmt) or 'none'}.")
+        elsewhere = self.off_bridge(bridges[0]) if len(bridges) == 1 else []
         if (
             len(bridges) != 1
+            or elsewhere
             or len(peer_links) != 1
             or peer_links[0].lag is None
             or any(b.lag is None or len(b.peers) != 1 for b in bonds)
@@ -514,14 +565,27 @@ class _Device:
 def build_network(snapshot: Snapshot) -> Network:
     """The intent model for the network NetBox describes. Raises BuildError with everything to fix."""
     builder = _Builder(snapshot)
-    fabric = builder.fabric()
-    cores, leafs, nodes = builder.devices()
-    if builder.problems or fabric is None:
-        raise BuildError(builder.problems)
     try:
+        fabric = builder.fabric()
+        cores, leafs, nodes = builder.devices()
+        if builder.problems or fabric is None:
+            raise BuildError(builder.problems)
         return Network(fabric=fabric, cores=tuple(cores), leafs=tuple(leafs), nodes=tuple(nodes))
+    except BuildError:
+        raise
     except ValidationError as exc:
-        raise BuildError(_messages(exc)) from exc
+        raise BuildError([*builder.problems, *_messages(exc)]) from exc
+    except (LookupError, TypeError, ValueError, AttributeError) as exc:
+        # Data in a shape no check above names: a missing key, a null where a value belongs, text for a number.
+        logger.warning("The NetBox snapshot couldn't be built into intent", exc_info=True)
+        raise BuildError(
+            [
+                *builder.problems,
+                "NetBox holds a fabric object sharpwire can't read: a value is missing or has the wrong type. "
+                "Check the objects tagged sharpwire-managed and what's attached to them. "
+                "The controller's log names the value.",
+            ]
+        ) from exc
 
 
 def _active(iface: Obj) -> list[Obj]:
@@ -536,12 +600,9 @@ def _vid_range(r: Any) -> tuple[int, int]:
     return int(r[0]), int(r[1])
 
 
-def _inside(a: IPv4Network | IPv6Network, b: IPv4Network | IPv6Network) -> bool:
-    if isinstance(a, IPv4Network) and isinstance(b, IPv4Network):
-        return a.subnet_of(b)
-    if isinstance(a, IPv6Network) and isinstance(b, IPv6Network):
-        return a.subnet_of(b)
-    return False
+def _is_int(value: Any) -> bool:
+    """A whole number as JSON has it. NetBox returns a decimal custom field as a float, a text one as a string."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _net_key(net: IPv4Network | IPv6Network) -> tuple[int, int, int]:

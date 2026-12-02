@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api import alerts, audit, auth, health, hooks, plans, runs, targets, ui
 from app.config import get_settings
-from app.errors import register_error_handlers
+from app.errors import register_error_handlers, unexpected_error
 
 
 def create_app() -> FastAPI:
@@ -21,11 +21,14 @@ def create_app() -> FastAPI:
     app.include_router(ui.router)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
-    https = get_settings().public_url.startswith("https://")
+    https = get_settings().secure_cookies
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            response = unexpected_error(request, exc)
         # The UI has no scripts and loads nothing from elsewhere; nothing may frame it.
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"

@@ -3,6 +3,8 @@
 /login sends the browser to Kanidm with a fresh state, nonce and PKCE challenge, kept in login_states. Kanidm sends
 it back to /auth/callback, which takes the login state once, exchanges the code, verifies the ID token and requires
 the `sharpwire` group, then opens a server-side session in an HttpOnly cookie. Every login and logout is audited.
+
+These routes answer a browser, so a failure is a small page saying what to do, never the API's JSON.
 """
 
 import logging
@@ -11,10 +13,11 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from app.api._audit import client, client_ip
-from app.api._deps import SESSION_COOKIE, Http, Person, PersonDep, Session, SettingsDep
+from app.api._audit import client, client_ip, user_agent
+from app.api._deps import SESSION_COOKIE, Http, Person, PersonDep, Session, SettingsDep, require_person
+from app.api._templates import templates
 from app.errors import AppHTTPException
 from app.models.session import UserSession
 from app.services import audit, oidc, sessions
@@ -30,24 +33,29 @@ def _redirect_uri(public_url: str) -> str:
     return public_url.rstrip("/") + "/auth/callback"
 
 
+def _failed(request: Request, status_code: int, message: str) -> HTMLResponse:
+    return templates.TemplateResponse(request, "login_failed.html", {"message": message}, status_code=status_code)
+
+
 @router.get("/login")
 async def login(
-    session: Session, settings: SettingsDep, http: Http, next: Annotated[str | None, Query()] = None
-) -> RedirectResponse:
+    request: Request, session: Session, settings: SettingsDep, http: Http, next: Annotated[str | None, Query()] = None
+) -> Response:
+    too_many = "Too many logins are in progress. Try again in a few minutes."
+    # Per client first, so one address can't fill the table every login shares.
+    if not sessions.allow_login(client_ip(request)):
+        return _failed(request, 429, too_many)
     try:
         ep = await oidc.endpoints(http, settings.oidc_issuer)
-    except oidc.OidcError as exc:
-        raise AppHTTPException(
-            502, "Kanidm can't be reached. Try again in a minute.", error_code="idp_unreachable"
-        ) from exc
+    except oidc.OidcError:
+        logger.warning("Kanidm's discovery document couldn't be read", exc_info=True)
+        return _failed(request, 502, "Kanidm can't be reached. Try again in a minute.")
     verifier, challenge = oidc.pkce_pair()
     nonce = secrets.token_urlsafe(32)
     try:
         state, browser = await sessions.start_login(session, verifier, nonce, next)
-    except sessions.TooManyLogins as exc:
-        raise AppHTTPException(
-            429, "Too many logins are in progress. Try again in a few minutes.", error_code="too_many_logins"
-        ) from exc
+    except sessions.TooManyLogins:
+        return _failed(request, 429, too_many)
     await session.commit()
     url = oidc.authorization_url(
         ep,
@@ -64,7 +72,7 @@ async def login(
         browser,
         max_age=int(sessions.LOGIN_STATE_TTL.total_seconds()),
         httponly=True,
-        secure=settings.public_url.startswith("https://"),
+        secure=settings.secure_cookies,
         samesite="lax",
         path="/auth/callback",
     )
@@ -80,15 +88,13 @@ async def callback(
     state: str = "",
     code: str = "",
     error: str = "",
-) -> RedirectResponse:
+) -> Response:
     login = await sessions.take_login(session, state, request.cookies.get(LOGIN_COOKIE)) if state else None
     await session.commit()
     if error or not code:
-        raise AppHTTPException(400, "Kanidm didn't log you in. Try again.", error_code="login_failed")
+        return _failed(request, 400, "Kanidm didn't log you in. Try again.")
     if login is None:
-        raise AppHTTPException(
-            400, "That login took too long or was already used. Log in again.", error_code="login_expired"
-        )
+        return _failed(request, 400, "That login took too long or was already used. Log in again.")
     try:
         ep = await oidc.endpoints(http, settings.oidc_issuer)
         id_token = await oidc.exchange_code(
@@ -98,18 +104,14 @@ async def callback(
             code_verifier=login.code_verifier,
             redirect_uri=_redirect_uri(settings.public_url),
             client_id=settings.oidc_client_id,
-            client_secret=settings.oidc_client_secret,
+            client_secret=settings.oidc_client_secret.get_secret_value(),
         )
         claims = await oidc.verify_id_token(http, ep, id_token, audience=settings.oidc_client_id, nonce=login.nonce)
-    except oidc.OidcError as exc:
+        name = oidc.person_name(claims)
+    except oidc.OidcError:
         # The reason goes to the log, never to the browser.
         logger.warning("Login failed", exc_info=True)
-        raise AppHTTPException(400, "The login couldn't be verified. Try again.", error_code="login_failed") from exc
-    try:
-        name = oidc.person_name(claims)
-    except oidc.OidcError as exc:
-        logger.warning("Login failed", exc_info=True)
-        raise AppHTTPException(400, "The login couldn't be verified. Try again.", error_code="login_failed") from exc
+        return _failed(request, 400, "The login couldn't be verified. Try again.")
     subject = str(claims["sub"])
     if not oidc.in_group(claims, settings.oidc_group):
         logger.warning("Login refused: %s (sub %s) isn't in %s", name, subject, settings.oidc_group)
@@ -118,10 +120,8 @@ async def callback(
             session, client(request, refused), "login_refused", "login", uuid.uuid4(), {"group": settings.oidc_group}
         )
         await session.commit()
-        raise AppHTTPException(
-            403,
-            f"{name} isn't in the Kanidm group {settings.oidc_group}. Ask an admin to add you.",
-            error_code="not_in_group",
+        return _failed(
+            request, 403, f"{name} isn't in the Kanidm group {settings.oidc_group}. Ask an admin to add you."
         )
     # A new login ends the session this browser had, so a session never outlives the one that replaced it.
     old = await sessions.find(session, request.cookies.get(SESSION_COOKIE))
@@ -133,7 +133,7 @@ async def callback(
         subject=subject,
         hours=settings.session_hours,
         ip_address=client_ip(request),
-        user_agent=request.headers.get("user-agent"),
+        user_agent=user_agent(request),
     )
     person = Person(name=name, session_id=row.id, subject=subject)
     await audit.record(session, client(request, person), "login", "session", row.id)
@@ -145,7 +145,7 @@ async def callback(
         token,
         max_age=settings.session_hours * 3600,
         httponly=True,
-        secure=settings.public_url.startswith("https://"),
+        secure=settings.secure_cookies,
         samesite="lax",
         path="/",
     )
@@ -153,15 +153,22 @@ async def callback(
 
 
 @router.post("/logout")
-async def logout(request: Request, session: Session, person: PersonDep) -> RedirectResponse:
+async def logout(request: Request, session: Session) -> RedirectResponse:
+    """End the session. With none left (it expired, or another tab logged out) the cookie is just cleared."""
+    response = RedirectResponse("/", status_code=303)
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    try:
+        person = await require_person(request, session)
+    except AppHTTPException as exc:
+        if exc.error_code == "login_required":
+            return response
+        # A form another site made: the session stays.
+        return RedirectResponse(f"/?error={exc.error_code}", status_code=303)
     row = await session.get(UserSession, person.session_id)
     if row is not None:
         await sessions.end(session, row)
-    if person.session_id is not None:
-        await audit.record(session, client(request, person), "logout", "session", person.session_id)
+        await audit.record(session, client(request, person), "logout", "session", row.id)
     await session.commit()
-    response = RedirectResponse("/", status_code=303)
-    response.delete_cookie(SESSION_COOKIE, path="/")
     return response
 
 

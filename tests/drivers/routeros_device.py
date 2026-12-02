@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from itertools import count
 
 from app.drivers.routeros.diff import MENUS
+from app.drivers.routeros.diff import relink as link  # `.nextid` from list order, as the device sets it
 from app.drivers.routeros.fields import FIELDS, normalise
 from app.drivers.routeros.resources import Resource
 
@@ -36,15 +37,6 @@ def device_view(resources: Iterable[Resource]) -> dict[str, list[dict[str, str]]
             row[name] = _BOOL_READBACK.get(value, value) if spec.kind == "bool" else value
         state.setdefault(r.path, []).append(row)
     return link(state)
-
-
-def link(state: dict[str, list[dict[str, str]]]) -> dict[str, list[dict[str, str]]]:
-    """Set `.nextid` from list order, as the device does."""
-    for rows in state.values():
-        for this, following in zip(rows, [*rows[1:], None][: len(rows)], strict=True):
-            if ".id" in this:
-                this[".nextid"] = following[".id"] if following is not None else "*ffffffff"
-    return state
 
 
 def row(state: dict[str, list[dict[str, str]]], path: str, **key: str) -> dict[str, str]:

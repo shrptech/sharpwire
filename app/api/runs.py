@@ -70,7 +70,7 @@ async def settle(session: Session, request: Request, person: Person, run_id: uui
         raise AppHTTPException(409, exc.detail, error_code=exc.error_code) from exc
     target = await session.get(Target, run.target_id)
     if target is not None:
-        await alerts.withdraw(session, f"target:{target.name}:apply")
+        await alerts.withdraw(session, f"target:{target.name}:apply", exact=True)
     await audit.record(
         session, client(request, person), "settle", "run", run.id, {"status": run.status, "detail": run.detail}
     )

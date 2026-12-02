@@ -8,20 +8,13 @@ problems out. They never add ops to a plan.
 from collections.abc import Mapping
 
 from app.drivers.routeros.diff import LiveState, live_rows
+from app.drivers.routeros.fields import at_default, is_true, names
 from app.intent.models import Network
 
 # Check name -> what it's about, for the alert's topic (`fabric:<check>`).
 CHECKS = ("vrrp-master", "leaf-vlans", "mlag", "bgp-local-address")
 
 BGP_CONNECTIONS = "routing/bgp/connection"
-
-
-def _true(value: str | None) -> bool:
-    return value in ("true", "yes")
-
-
-def _rows(live: LiveState, path: str) -> list[Mapping[str, str]]:
-    return [r for r in live_rows(live, path) if r.get("dynamic") != "true"]
 
 
 def vlan_ids(value: str | None) -> set[int]:
@@ -50,10 +43,10 @@ def _vrrp_master(network: Network, live: Mapping[str, LiveState]) -> list[str] |
         return None
     masters: dict[str, list[str]] = {}
     for core in cores:
-        for r in _rows(live[core], "interface/vrrp"):
+        for r in live_rows(live[core], "interface/vrrp"):
             name = r.get("name") or ""
             masters.setdefault(name, [])
-            if _true(r.get("master")):
+            if is_true(r.get("master")):
                 masters[name].append(core)
     problems = []
     for name, on in sorted(masters.items()):
@@ -70,11 +63,11 @@ def _leaf_vlans(network: Network, live: Mapping[str, LiveState]) -> list[str] | 
     problems = []
     for leaf in network.leafs:
         tagged: dict[int, set[str]] = {}
-        for r in _rows(live[leaf.name], "interface/bridge/vlan"):
-            if r.get("bridge") != leaf.bridge or _true(r.get("disabled")):
+        for r in live_rows(live[leaf.name], "interface/bridge/vlan"):
+            if r.get("bridge") != leaf.bridge or is_true(r.get("disabled")):
                 continue
             for vid in vlan_ids(r.get("vlan-ids")):
-                tagged.setdefault(vid, set()).update(n for n in (r.get("tagged") or "").split(",") if n)
+                tagged.setdefault(vid, set()).update(names(r.get("tagged")))
         for core in network.cores:
             bonds = [b.name for b in leaf.bonds if b.peer == core.name]
             needed = {leaf.peer_link.name, *bonds}
@@ -82,8 +75,8 @@ def _leaf_vlans(network: Network, live: Mapping[str, LiveState]) -> list[str] | 
             vids = sorted(
                 {
                     int(r["vlan-id"])
-                    for r in _rows(live[core.name], "interface/vlan")
-                    if r.get("vlan-id") and r.get("interface") == core.bridge and not _true(r.get("disabled"))
+                    for r in live_rows(live[core.name], "interface/vlan")
+                    if r.get("vlan-id") and r.get("interface") == core.bridge and not is_true(r.get("disabled"))
                 }
             )
             for vid in vids:
@@ -104,12 +97,12 @@ def _mlag(network: Network, live: Mapping[str, LiveState]) -> list[str] | None:
     for leaf in network.leafs:
         bonds = {
             (r.get("name"), r.get("mlag-id"))
-            for r in _rows(live[leaf.name], "interface/bonding")
-            if r.get("mlag-id") not in (None, "", "none")
+            for r in live_rows(live[leaf.name], "interface/bonding")
+            if not at_default("interface/bonding", "mlag-id", r)
         }
         seen.append(bonds)
-        bridge = next((r for r in _rows(live[leaf.name], "interface/bridge") if r.get("name") == leaf.bridge), None)
-        if bridge is None or bridge.get("mlag-peer-port") in (None, "", "none"):
+        bridge = next((r for r in live_rows(live[leaf.name], "interface/bridge") if r.get("name") == leaf.bridge), None)
+        if bridge is None or at_default("interface/bridge", "mlag-peer-port", bridge):
             problems.append(f"{leaf.name}'s bridge {leaf.bridge} has no MLAG peer port.")
     a, b = seen
     for name, mlag_id in sorted(a ^ b, key=str):
@@ -137,6 +130,6 @@ def unpinned_connections(live: LiveState) -> list[str]:
     """BGP connections on the device with no local.address: RouterOS picks their source, and picks again."""
     return sorted(
         r.get("name") or "?"
-        for r in _rows(live, BGP_CONNECTIONS)
-        if not r.get("local.address") and not _true(r.get("disabled"))
+        for r in live_rows(live, BGP_CONNECTIONS)
+        if not r.get("local.address") and not is_true(r.get("disabled"))
     )

@@ -1,5 +1,6 @@
 """The sharpwire-node helper, against a temporary root and a fake command runner."""
 
+import contextlib
 import fcntl
 import json
 import os
@@ -319,7 +320,8 @@ def test_restore_reloads_the_way_pve_does(node: Node, runner: FakeRunner) -> Non
 
     assert runner.calls == [
         (helper.IFRELOAD, "-a"),
-        (helper.SYSCTL, "--quiet", "--system"),
+        # -e: a key this kernel doesn't have is skipped, as systemd-sysctl does at boot.
+        (helper.SYSCTL, "-e", "--quiet", "--system"),
         (helper.SYSTEMCTL, "show", "--property=ActiveState", "--value", "frr.service"),
         (helper.FRR_RELOAD, "--reload", "/etc/frr/frr.conf"),
         (helper.SYSTEMCTL, "restart", "frr.service"),
@@ -664,14 +666,283 @@ def test_disarm_refuses_while_a_rollback_is_part_done(node: Node) -> None:
     assert node.marker.exists(), "still armed: the retries go on"
 
 
-def test_a_file_that_cant_be_written_runs_no_reloads_and_leaves_no_temp_file(node: Node, runner: FakeRunner) -> None:
+def unwritable(node: Node, name: str) -> None:
+    node.path(name).unlink()
+    node.path(name).mkdir()  # os.replace can't put a file over it
+
+
+def reload_calls(runner: FakeRunner) -> list[str]:
+    tools = (helper.IFRELOAD, helper.SYSCTL, helper.FRR_RELOAD)
+    return [c[0] for c in runner.calls if c[0] in tools]
+
+
+def test_a_file_that_cant_be_written_leaves_no_temp_file(node: Node) -> None:
     armed(node)
     unwritable_hosts(node)
+    with pytest.raises(HelperError):
+        helper.cmd_restore(node, "run-1", "timer")
+    assert not list(node.path("/etc").glob(".hosts.sharpwire-tmp"))
+
+
+def test_an_frr_file_that_cant_be_put_back_doesnt_block_ifreload(node: Node, runner: FakeRunner) -> None:
+    armed(node)
+    break_files(node)
+    unwritable(node, "/etc/frr/frr.conf")
+    runner.states["frr.service"] = "active"
+    runner.calls.clear()
+
+    with pytest.raises(HelperError) as exc:
+        helper.cmd_restore(node, "run-1", "timer")
+
+    # The interfaces file is back, so networking is reloaded: that's what gets the node reachable again.
+    assert "couldn't put back /etc/frr/frr.conf" in exc.value.detail
+    assert node.path("/etc/network/interfaces").read_text() == "auto lo\niface lo inet loopback\n"
+    assert reload_calls(runner) == [helper.IFRELOAD, helper.SYSCTL]
+    assert node.marker.exists()
+
+    # The retries don't reload what already worked, and FRR is reloaded once its files are back.
     runner.calls.clear()
     with pytest.raises(HelperError):
         helper.cmd_restore(node, "run-1", "timer")
-    assert not [c for c in runner.calls if c[0] in (helper.IFRELOAD, helper.FRR_RELOAD, helper.SYSCTL)]
-    assert not list(node.path("/etc").glob(".hosts.sharpwire-tmp"))
+    assert reload_calls(runner) == []
+    node.path("/etc/frr/frr.conf").rmdir()
+    result = helper.cmd_restore(node, "run-1", "timer")
+    assert reload_calls(runner) == [helper.FRR_RELOAD]
+    assert result["complete"] is True
+
+
+def test_an_interfaces_file_that_cant_be_put_back_blocks_only_ifreload(node: Node, runner: FakeRunner) -> None:
+    armed(node)
+    unwritable(node, "/etc/network/interfaces")
+    runner.states["frr.service"] = "active"
+    runner.calls.clear()
+    with pytest.raises(HelperError):
+        helper.cmd_restore(node, "run-1", "timer")
+    assert reload_calls(runner) == [helper.SYSCTL, helper.FRR_RELOAD]
+
+
+def test_attempts_spent_on_files_dont_use_up_the_reload_attempts(node: Node, runner: FakeRunner) -> None:
+    armed(node)
+    unwritable(node, "/etc/network/interfaces")
+    runner.fail(helper.IFRELOAD, "-a", rc=1)
+    for _ in range(helper.RELOAD_ATTEMPTS + 2):
+        with pytest.raises(HelperError) as exc:
+            helper.cmd_restore(node, "run-1", "timer")
+        assert "couldn't put back /etc/network/interfaces" in exc.value.detail
+    node.path("/etc/network/interfaces").rmdir()
+
+    # Only now can ifreload run, and it gets all its attempts.
+    for _ in range(helper.RELOAD_ATTEMPTS - 1):
+        with pytest.raises(HelperError) as exc:
+            helper.cmd_restore(node, "run-1", "timer")
+        assert "ifreload failed" in exc.value.detail
+        assert node.marker.exists()
+    result = helper.cmd_restore(node, "run-1", "timer")
+    assert result["complete"] is False and result["reason"] == "ifreload still failed after 5 attempts"
+    assert [c for c in runner.calls if c[0] == helper.IFRELOAD] == [(helper.IFRELOAD, "-a")] * helper.RELOAD_ATTEMPTS
+
+
+def test_a_reload_attempt_that_cant_be_counted_is_the_last(
+    node: Node, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    armed(node)
+    runner.fail(helper.IFRELOAD, "-a", rc=1)
+    monkeypatch.setattr(helper, "_save_reload_state", lambda *_args: False)
+
+    result = helper.cmd_restore(node, "run-1", "timer")
+
+    assert result["complete"] is False
+    assert not node.marker.exists(), "not retried for ever"
+
+
+def test_a_failed_timer_restore_says_it_is_retried(node: Node) -> None:
+    armed(node)
+    unwritable_hosts(node)
+    with pytest.raises(HelperError) as exc:
+        helper.cmd_restore(node, "run-1", "timer")
+    assert "retries it every 30 s" in exc.value.detail
+
+
+def test_a_boot_restore_whose_sysctl_fails_is_recorded_incomplete_at_once(node: Node, runner: FakeRunner) -> None:
+    armed(node)
+    break_files(node)
+    reboot(node)
+    runner.fail(helper.SYSTEMD_SYSCTL, rc=1)
+
+    # Nothing would retry it in this boot, so it isn't left armed.
+    result = helper.cmd_boot_restore(node)
+
+    assert result["complete"] is False
+    assert result["reason"] == "systemd_sysctl failed at boot, where nothing retries it"
+    assert node.path("/etc/network/interfaces").read_text() == "auto lo\niface lo inet loopback\n"
+    assert not node.marker.exists()
+    status = helper.cmd_status(node, "run-1")
+    assert status["armed"] is None and status["run"]["restored"]["complete"] is False
+    with pytest.raises(HelperError) as exc:
+        helper.cmd_disarm(node, "run-1")
+    assert exc.value.error_code == "rollback_fired"
+    assert "back on its snapshot" not in exc.value.detail
+    assert "systemd_sysctl failed at boot" in exc.value.detail
+
+
+def test_a_boot_restore_that_cant_write_a_file_says_nothing_retries_it(node: Node, runner: FakeRunner) -> None:
+    armed(node)
+    break_files(node)
+    unwritable_hosts(node)
+    reboot(node)
+
+    with pytest.raises(HelperError) as exc:
+        helper.cmd_boot_restore(node)
+
+    assert exc.value.error_code == "restore_incomplete"
+    assert "nothing retries it" in exc.value.detail and "sharpwire-node restore run-1" in exc.value.detail
+    assert node.marker.exists()
+    # The timer didn't survive the reboot, and disarm says so too.
+    with pytest.raises(HelperError) as exc:
+        helper.cmd_disarm(node, "run-1")
+    assert exc.value.error_code == "rollback_incomplete" and "nothing retries it" in exc.value.detail
+    # What the message asks for works once the cause is fixed.
+    node.path("/etc/hosts").rmdir()
+    assert helper.cmd_restore(node, "run-1", "controller")["complete"] is True
+
+
+def test_disarm_says_a_part_done_rollback_is_retried_while_its_unit_lives(node: Node, runner: FakeRunner) -> None:
+    armed(node)
+    unwritable_hosts(node)
+    with pytest.raises(HelperError):
+        helper.cmd_restore(node, "run-1", "timer")
+    runner.states["sharpwire-rollback-run-1.service"] = "activating"
+    with pytest.raises(HelperError) as exc:
+        helper.cmd_disarm(node, "run-1")
+    assert "retries it every 30 s" in exc.value.detail
+
+
+def test_a_snapshot_found_damaged_by_the_timer_restore_is_recorded(node: Node) -> None:
+    armed(node)
+    (node.run_dir("run-1") / "files/etc/frr/frr.conf").unlink()
+
+    with pytest.raises(HelperError):
+        helper.cmd_restore(node, "run-1", "timer")
+
+    failed = helper.cmd_status(node)["restore_failed"]
+    assert failed["complete"] is False and "missing or incomplete" in failed["reason"]
+    assert failed["files"] == []
+    # Nothing was changed, so the run can still be disarmed.
+    assert helper.cmd_disarm(node, "run-1") == {"run": "run-1", "armed": False}
+
+
+@pytest.mark.parametrize("content", ["", "{not json", "[]", "{}"])
+def test_damaged_record_files_dont_break_the_commands(
+    node: Node, capsys: pytest.CaptureFixture[str], content: str
+) -> None:
+    armed(node)
+    (node.run_dir("run-1") / "restore-failed.json").write_text(content)
+
+    assert helper.main(["status", "--run", "run-1"], node) == 0
+    assert helper.main(["read"], node) == 0
+    assert helper.main(["disarm", "run-1"], node) == (0 if content == "{}" else 1)
+    out = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    if content != "{}":
+        # A record that can't be read still says the rollback fired.
+        assert out[-1]["error_code"] == "rollback_incomplete"
+        node.marker.unlink()
+    (node.run_dir("run-1") / "restored.json").write_text(content)
+    assert helper.main(["status", "--run", "run-1"], node) == 0
+    assert helper.main(["disarm", "run-1"], node) == 1
+    out = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert out[-1]["error_code"] == "rollback_fired"
+    assert "back on its snapshot" not in out[-1]["detail"]
+
+
+def test_a_snapshot_that_fails_halfway_leaves_no_run_behind(node: Node, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_write_own = helper.write_own
+    writes = 0
+
+    def failing_write_own(path: Path, data: bytes) -> None:
+        nonlocal writes
+        writes += 1
+        if writes == 2:
+            raise OSError(28, "No space left on device")
+        real_write_own(path, data)
+
+    monkeypatch.setattr(helper, "write_own", failing_write_own)
+    with pytest.raises(OSError, match="No space"):
+        helper.cmd_snapshot(node, "run-1")
+    assert not node.run_dir("run-1").exists()
+
+    # The run ID isn't burnt.
+    monkeypatch.setattr(helper, "write_own", real_write_own)
+    assert helper.cmd_snapshot(node, "run-1")["run"] == "run-1"
+
+
+def test_restore_clears_a_directory_planted_at_the_temp_name(node: Node, tmp_path: Path) -> None:
+    armed(node)
+    break_files(node)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "precious").write_text("precious\n")
+    planted = node.path("/etc/frr") / ".frr.conf.sharpwire-tmp"
+    planted.mkdir()
+    (planted / "file").write_text("x")
+    (planted / "link").symlink_to(victim)
+
+    result = helper.cmd_restore(node, "run-1", "controller")
+
+    assert result["complete"] is True and result["errors"] == {}
+    assert node.path("/etc/frr/frr.conf").read_text() == "frr version 10.6.1\n"
+    assert not planted.exists()
+    assert (victim / "precious").read_text() == "precious\n", "links inside it aren't followed"
+
+
+def test_a_run_armed_without_a_readable_boot_id_is_restored_by_any_boot_restore(node: Node) -> None:
+    # Without a boot ID a real boot can't be told from a restart of the unit, so the helper restores.
+    node.path(helper.BOOT_ID).unlink()
+    armed(node)
+    break_files(node)
+
+    assert helper.armed_run(node) == "run-1"
+    assert helper.cmd_status(node)["armed"] == "run-1"
+    assert helper.cmd_boot_restore(node)["complete"] is True
+    assert node.path("/etc/network/interfaces").read_text() == "auto lo\niface lo inet loopback\n"
+
+
+def test_snapshot_and_restore_sync_their_own_files_never_everything(
+    node: Node, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def global_sync() -> None:
+        raise AssertionError("os.sync() waits on every filesystem, a hung network mount included")
+
+    synced: list[str] = []
+    paths: dict[int, str] = {}
+    real_open, real_fsync = os.open, os.fsync
+
+    def recording_open(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        fd = real_open(path, flags, mode)
+        paths[fd] = str(path)
+        return fd
+
+    def recording_fsync(fd: int) -> None:
+        synced.append(paths.get(fd, "?"))
+        real_fsync(fd)
+
+    monkeypatch.setattr(helper.os, "sync", global_sync)
+    monkeypatch.setattr(helper.os, "open", recording_open)
+    monkeypatch.setattr(helper.os, "fsync", recording_fsync)
+
+    helper.cmd_snapshot(node, "run-1")
+
+    # Every directory the snapshot made is synced before the manifest that vouches for it.
+    run_dir = node.run_dir("run-1")
+    manifest_at = synced.index(str(run_dir / ".manifest.json.sharpwire-tmp"))
+    made = [run_dir, *(p for p in run_dir.rglob("*") if p.is_dir())]
+    assert len(made) > 3
+    for directory in made:
+        assert str(directory) in synced[:manifest_at], directory
+    assert str(node.state / "rollback") in synced and str(node.state) in synced
+
+    helper.cmd_arm(node, "run-1", 600)
+    break_files(node)
+    assert helper.cmd_restore(node, "run-1", "timer")["complete"] is True
 
 
 def test_failed_reloads_are_retried_five_times_then_recorded_incomplete(node: Node, runner: FakeRunner) -> None:
@@ -692,6 +963,8 @@ def test_failed_reloads_are_retried_five_times_then_recorded_incomplete(node: No
     with pytest.raises(HelperError) as exc:
         helper.cmd_disarm(node, "run-1")
     assert exc.value.error_code == "rollback_fired"
+    assert "back on its snapshot" not in exc.value.detail
+    assert "ifreload still failed after 5 attempts" in exc.value.detail
 
 
 def test_a_reload_that_works_on_retry_completes(node: Node, runner: FakeRunner) -> None:
@@ -784,6 +1057,31 @@ def test_a_background_child_holding_the_output_doesnt_hang_a_command() -> None:
     assert clock.monotonic() - started < 5
 
 
-def test_a_command_past_its_timeout_is_killed_with_its_children() -> None:
-    result = helper.run_command(["/bin/sh", "-c", "sleep 30; echo never"], timeout=1)
+def test_a_command_past_its_timeout_is_killed_with_its_children(tmp_path: Path) -> None:
+    pidfile = tmp_path / "child.pid"
+    script = 'sleep 30 & echo $! > "$0"; wait; echo never'
+
+    result = helper.run_command(["/bin/sh", "-c", script, str(pidfile)], timeout=1)
+
     assert result.rc == 124 and "timed out" in result.stderr
+    child = int(pidfile.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if not _running(child):
+            return
+        time.sleep(0.05)
+    os.kill(child, 9)
+    pytest.fail("the command's child outlived the timeout")
+
+
+def _running(pid: int) -> bool:
+    """Whether a process runs. A killed one whose parent is gone can stay a zombie where PID 1 doesn't reap (a CI
+    container), and signal 0 still reaches a zombie."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    proc = Path(f"/proc/{pid}/stat")
+    with contextlib.suppress(OSError):
+        return proc.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    return True

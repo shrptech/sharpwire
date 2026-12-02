@@ -81,6 +81,14 @@ def test_the_leafs_must_agree_on_mlag() -> None:
     ]
 
 
+def test_a_bond_showing_no_mlag_id_as_none_isnt_an_mlag_bond() -> None:
+    # The diff and this check read an unset mlag-id the same way (fields.at_default).
+    live = fabric()
+    row(live["leaf-a"], "interface/bonding", name="bonding1")["mlag-id"] = "none"
+    row(live["leaf-b"], "interface/bonding", name="bonding1")["mlag-id"] = ""
+    assert live_problems(NETWORK, live)["mlag"] == []
+
+
 def test_an_unpinned_bgp_connection_is_a_problem() -> None:
     live = fabric()
     live["core-b"]["routing/bgp/connection"].append({".id": "*3", "name": "isp1-ipv4"})

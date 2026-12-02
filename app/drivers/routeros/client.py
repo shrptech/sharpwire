@@ -5,8 +5,9 @@
 only by the apply engine (app/drivers/routeros/apply.py), with a rollback armed: rows are named by natural key and
 their `.id` looked up on every call, never kept.
 
-The device's certificate is checked against the CA the bootstrap issued it from, hostname included: devices are
-reached by their mgmt address, which the certificate names.
+The device's certificate is checked against the CA the bootstrap issued it from, hostname included: a core is
+reached by its loopback and a leaf by its mgmt address, which the certificate must name. The production cores'
+certificates don't yet (docs/08-testing-build-plan-risks.md, open questions).
 
 Behaviour this relies on, checked on a CHR running 7.25.1 (tests/fixtures/routeros/):
 - `.proplist` limits a GET to the listed fields; unknown names are ignored, and `.id` always comes back;
@@ -24,7 +25,7 @@ from typing import Any, Self
 import httpx
 
 from app.drivers.routeros.diff import LiveState
-from app.drivers.routeros.fields import FIELDS, OBSERVED
+from app.drivers.routeros.fields import FIELDS, OBSERVED, is_true
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,10 @@ def base_url(address: IPv4Address | IPv6Address, port: int = 443) -> str:
 
 
 def tls_context(ca_file: str) -> ssl.SSLContext:
+    """A context trusting only the CA in `ca_file`. An empty path is refused: `create_default_context` would fall
+    back to the system's CAs, and any public CA could then vouch for a device."""
+    if not ca_file:
+        raise FileNotFoundError("No RouterOS CA file is set.")
     return ssl.create_default_context(cafile=ca_file)
 
 
@@ -150,7 +155,7 @@ class RouterOSClient:
 
     async def find(self, path: str, key: dict[str, str]) -> str | None:
         """The `.id` of the one non-dynamic row with this natural key, or None. More than one is an error."""
-        found = [r for r in await self.rows(path, key, (".id", "dynamic")) if r.get("dynamic") != "true"]
+        found = [r for r in await self.rows(path, key, (".id", "dynamic")) if not is_true(r.get("dynamic"))]
         if len(found) > 1:
             raise RouterOSError(f"{self.url} has {len(found)} /{path} rows with {key}: a write can't tell them apart.")
         return found[0][".id"] if found else None

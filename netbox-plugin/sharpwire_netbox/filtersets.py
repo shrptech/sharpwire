@@ -31,7 +31,8 @@ class ZoneFilterSet(PrimaryModelFilterSet):
         if not value.strip():
             return queryset
         q = Q(kind__icontains=value) | Q(vrf__name__icontains=value) | Q(description__icontains=value)
-        if value.isdigit():
+        # Not isdigit(): that's also true of digits int() can't read, like "²".
+        if value.isdecimal():
             q |= Q(l3vni=int(value))
         return queryset.filter(q)
 
@@ -62,7 +63,7 @@ class VNetFilterSet(PrimaryModelFilterSet):
             return queryset
         q = Q(description__icontains=value)
         number = value.removeprefix("vnet")
-        if number.isdigit():
+        if number.isdecimal():
             q |= Q(vni=int(number))
         with contextlib.suppress(netaddr.AddrFormatError, ValueError):
             q |= Q(subnets__prefix__net_contains_or_equals=str(netaddr.IPNetwork(value).cidr))

@@ -4,13 +4,15 @@ RouterOS has no candidate config and no commit-confirm, so every apply runs the 
 
 1. Re-read the target. A fingerprint that changed since the plan means it's stale: nothing is written.
 2. Take an export, read in full every row the plan removes (a rollback restores only the managed fields, so the
-   rest is kept in the run's record), and record the health baseline.
+   rest is kept in the run's record, without passwords and keys), and record the health baseline.
 3. Upload the rollback script (app/drivers/routeros/script.py) and parse-check it, then arm two scheduler entries:
    one-shot at T+N, and `startup`. From here on, losing the session reverts the change by itself.
-4. Apply the ops in plan order, each by natural key.
+4. Apply the ops in plan order, each by natural key. Before each op, check there's time left and the rollback is
+   still pending: an op written after the rollback fired would have nothing armed behind it.
 5. Open a new session, then check health until it matches the baseline or the deadline, well inside T+N, passes.
 6. Disarm only if the change is there, the rollback is still pending and there's time left; then look once more.
-   Otherwise, run the rollback now and read its marker.
+   Otherwise, run the rollback now and read its marker. Once disarmed, nothing rolls back any more: a look that
+   fails is tried again, and then reported as unconfirmed.
 
 All three disarm conditions come from a run by hand where slow checks overran the timer, the rollback fired, and
 the run was reported as kept. The engine never resumes a run: whatever happens, it ends with the change kept, the
@@ -29,7 +31,7 @@ from typing import Literal, Protocol
 from app.drivers.routeros import diff as routeros_diff
 from app.drivers.routeros.client import RouterOSError
 from app.drivers.routeros.diff import LiveState
-from app.drivers.routeros.fields import FIELDS, Field, normalise
+from app.drivers.routeros.fields import Field, is_true, normalise, redacted, reset_value
 from app.drivers.routeros.plan import fingerprint
 from app.drivers.routeros.render import vrrp_name
 from app.drivers.routeros.resources import Resource
@@ -43,13 +45,16 @@ logger = logging.getLogger(__name__)
 ROLLBACK_AFTER = timedelta(minutes=5)
 # Health checks must be done this long before T+N, so disarming never races the rollback.
 DISARM_MARGIN = timedelta(seconds=60)
-# Wait past BGP's hold time (9 s on the cores) before the first health check, so a dropped session shows.
+# Wait past BGP's hold time before the first health check, so a session the change broke has dropped by then.
+# 15 s assumes the cores' hold time of 9 s, which is set by hand (docs/05-apply-and-rollout.md#health-checks).
 SETTLE = timedelta(seconds=15)
 POLL = timedelta(seconds=5)
 # How far the scheduler's next-run may be from T+N, read back after arming.
 TIMER_TOLERANCE = timedelta(seconds=30)
 # How long to wait for a rollback run on demand to leave its marker.
 ROLLBACK_WAIT = timedelta(seconds=30)
+# How many times to read the device after disarming, before saying the change couldn't be confirmed.
+LOOKS_AFTER_DISARM = 3
 
 Status = Literal["stale", "refused", "kept", "rolled_back", "rollback_failed"]
 
@@ -77,19 +82,25 @@ class Device(Protocol):
 Connect = Callable[[], AbstractAsyncContextManager[Device]]
 
 
+async def armed_rollbacks(device: Device) -> list[str]:
+    """Rollback scheduler entries any run left on the device. One left armed still fires, at its time or at boot."""
+    rows = await device.rows("system/scheduler", None, ("name",))
+    return sorted(r.get("name", "") for r in rows if r.get("name", "").startswith(PREFIX))
+
+
 @dataclass(frozen=True)
 class Health:
     """What to check on a core, from the intent: rows that must run, gateways, addresses to ping from the core."""
 
     interfaces: Mapping[str, tuple[str, ...]]  # menu -> interface names
     gateways: tuple[str, ...]  # VRRP interface names
-    pings: tuple[str, ...]  # addresses the core pings: the other core's link addresses, the mgmt gateway
+    pings: tuple[str, ...]  # addresses the core pings: the other core's link addresses, the mgmt gateways
     bgp: bool = True
 
 
 def core_health(network: Network, core: Core) -> Health:
     """A core's checks: its rendered interfaces running, every gateway master or backup, and pings from the core to
-    the other core over both links and to the mgmt gateway."""
+    the other core over both links and to every gateway on the mgmt VLAN (one per family)."""
     f = network.fabric
     other = next((c for c in network.cores if c.name != core.name), None)
     pings: list[str] = []
@@ -97,9 +108,7 @@ def core_health(network: Network, core: Core) -> Health:
         link = other.vlan_interface(f.core_link_vlan_id)
         for address in (*other.direct.addresses, *(link.addresses if link else ())):
             pings.append(str(address.ip))
-    mgmt_gateway = next((g for g in f.gateways if g.vlan_id == f.mgmt_vlan_id), None)
-    if mgmt_gateway is not None:
-        pings.append(str(mgmt_gateway.virtual.ip))
+    pings += [str(g.virtual.ip) for g in f.gateways if g.vlan_id == f.mgmt_vlan_id]
     return Health(
         interfaces={
             "interface/ethernet": (*(p.name for p in core.lag.members), core.direct.port.name),
@@ -129,6 +138,8 @@ class ApplyResult:
     removed_rows: dict[str, list[dict[str, str]]] = field(default_factory=dict)
     baseline: dict[str, str] = field(default_factory=dict)
     health: dict[str, str] = field(default_factory=dict)
+    # Seconds from arming to the last health reading: what `regressions` allowed a BGP uptime to have grown by.
+    health_seconds: int | None = None
 
 
 class _Abort(Exception):
@@ -143,7 +154,8 @@ class _NothingLeft(Exception):
 
 
 async def write(device: Device, op: Op) -> None:
-    """One op, by natural key. A field set to None goes back to its RouterOS default, or is unset if it has none."""
+    """One op, by natural key. A field set to None goes back to its RouterOS default (fields.reset_value), or is
+    unset if it has none."""
     match op.action:
         case "add":
             fields = {k: v for k, v in op.fields.items() if v is not None}
@@ -156,15 +168,11 @@ async def write(device: Device, op: Op) -> None:
         case "set":
             values: dict[str, str] = {}
             for name, value in op.fields.items():
-                spec = FIELDS.get(op.path, {}).get(name, Field())
-                if value is not None:
-                    values[name] = value
-                elif spec.default is not None:
-                    values[name] = spec.default
-                elif name == "comment":
-                    values[name] = ""
-                else:
+                written = value if value is not None else reset_value(op.path, name)
+                if written is None:
                     await device.unset(op.path, op.key, name)
+                else:
+                    values[name] = written
             if values:
                 await device.set(op.path, op.key, values)
         case "remove":
@@ -180,21 +188,21 @@ async def health(device: Device, spec: Health) -> dict[str, str]:
     """Each check's state as a short word: `ok` or what's wrong, `master`/`backup`, a BGP session's start."""
     found: dict[str, str] = {}
     for path, names in spec.interfaces.items():
-        rows = {r.get("name"): r for r in await device.rows(path, fields=("name", "running", "disabled"))}
+        rows = {r.get("name"): r for r in await device.rows(path, fields=("name", "running"))}
         for name in names:
             row = rows.get(name)
-            found[f"{path} {name}"] = "missing" if row is None else ("ok" if row.get("running") == "true" else "down")
+            found[f"{path} {name}"] = "missing" if row is None else ("ok" if is_true(row.get("running")) else "down")
     vrrp = {r.get("name"): r for r in await device.rows("interface/vrrp", fields=("name", "master", "backup"))}
     for name in spec.gateways:
         row = vrrp.get(name, {})
-        state = "master" if row.get("master") == "true" else "backup" if row.get("backup") == "true" else "down"
+        state = "master" if is_true(row.get("master")) else "backup" if is_true(row.get("backup")) else "down"
         found[f"vrrp {name}"] = state
     for address in spec.pings:
         _, received = await device.ping(address)
         found[f"ping {address}"] = "ok" if received else "no reply"
     if spec.bgp:
         for row in await device.rows("routing/bgp/session", fields=("remote.address", "established", "uptime")):
-            up = row.get("established") == "true"
+            up = is_true(row.get("established"))
             uptime = _seconds(row.get("uptime"))
             found[f"bgp {row.get('remote.address')}"] = ("up" if uptime is None else f"up {uptime}") if up else "down"
     return found
@@ -211,12 +219,13 @@ def _seconds(duration: str | None) -> int | None:
         return None
 
 
-def regressions(baseline: Mapping[str, str], now: Mapping[str, str], elapsed: float, gone: set[str]) -> list[str]:
+def regressions(baseline: Mapping[str, str], now: Mapping[str, str], elapsed: float) -> list[str]:
     """What was healthy before and isn't now. Switching master and backup is fine; a BGP session that restarted
-    isn't, even if it's up again. Checks of rows the plan removes don't count."""
+    isn't, even if it's up again. A row the plan removes is never among the checks: they come from the render the
+    plan leads to (core_health), in the baseline too."""
     out = []
     for name, before in baseline.items():
-        if name in gone or before in ("down", "missing", "no reply"):
+        if before in ("down", "missing", "no reply"):
             continue
         after = now.get(name, "missing")
         if before.startswith("up") and after.startswith("up"):
@@ -277,6 +286,9 @@ class Apply:
             if self.result.status == "kept":
                 # Kept, and only tidying up failed: the change stays and nothing is armed.
                 return self.result
+            if self._disarmed:
+                self._unconfirmed(str(exc))
+                return self.result
             try:
                 await self._roll_back(f"the apply failed unexpectedly ({exc})")
             except Exception:
@@ -286,6 +298,9 @@ class Apply:
 
     # Something was written to the device (the script, a scheduler entry, an op), so "nothing changed" is off.
     _touched: bool = False
+    # Both scheduler entries were removed after a good apply: from here on nothing may roll back.
+    _disarmed: bool = False
+    # When the one-shot fires, on the device's clock. datetime.min until the timer is armed.
     _at: datetime = datetime.min
     # The controller's time when the device clock was read for T+N: every deadline counts from here.
     _started: float = 0.0
@@ -297,7 +312,7 @@ class Apply:
             r.status, r.detail = "stale", "The device changed since the plan was made. Approve the new plan."
             self.note("stale: the live state changed since the plan")
             return r
-        leftovers = await self._leftovers()
+        leftovers = await armed_rollbacks(self.device)
         if leftovers:
             r.detail = (
                 "Nothing was changed: the device still has rollback entries from an earlier run "
@@ -312,9 +327,10 @@ class Apply:
             )
             self.note("refused: no export")
             return r
-        removed = [op for op in self.ops if op.action == "remove"]
-        for op in removed:
-            r.removed_rows.setdefault(op.path, []).extend(await self.device.rows(op.path, op.key))
+        for op in self.ops:
+            if op.action == "remove":
+                rows = await self.device.rows(op.path, op.key)
+                r.removed_rows.setdefault(op.path, []).extend(redacted(row) for row in rows)
         r.baseline = await health(self.device, self.spec)
         healthy = sum(v not in ("down", "missing", "no reply") for v in r.baseline.values())
         self.note(f"baseline: {healthy} of {len(r.baseline)} checks healthy")
@@ -325,25 +341,22 @@ class Apply:
 
         try:
             for n, op in enumerate(self.ops, start=1):
+                # Slow writes must not run into the timer: an op written after the rollback fired has nothing armed.
+                written = f"with {n - 1} of {len(self.ops)} ops written"
+                if self.clock.now() > deadline:
+                    raise _Abort(f"no time left before the rollback fires, {written}")
+                if not await self._pending():
+                    raise _Abort(f"the rollback isn't pending any more, {written}")
                 try:
                     await write(self.device, op)
                 except RouterOSError as exc:
                     raise _Abort(f"op {n} ({op.describe()}) failed: {exc.detail}") from exc
             self.note(f"applied {len(self.ops)} ops")
-            await self._check_health(self._started, deadline, {self._check_name(op) for op in removed})
+            await self._check_health(self._started, deadline)
             await self._disarm(deadline)
         except _Abort as exc:
             await self._roll_back(str(exc))
         return r
-
-    @staticmethod
-    def _check_name(op: Op) -> str:
-        return f"{op.path} {op.key.get('name', '')}"
-
-    async def _leftovers(self) -> list[str]:
-        """Rollback entries any run left on the device. One left armed would replay old inverse ops over new config."""
-        rows = await self.device.rows("system/scheduler", None, ("name",))
-        return sorted(r.get("name", "") for r in rows if r.get("name", "").startswith(PREFIX))
 
     async def _arm(self) -> bool:
         """Upload, parse-check and arm the rollback, and check when it fires. False, with nothing left behind, if any of
@@ -415,7 +428,7 @@ class Apply:
         rows = await self.device.rows("system/script", {"name": script_name(self.run)}, ("name", "comment"))
         return any(row.get("comment") == FIRED for row in rows)
 
-    async def _check_health(self, started: float, deadline: float, gone: set[str]) -> None:
+    async def _check_health(self, started: float, deadline: float) -> None:
         r = self.result
         async with self.connect() as fresh:
             await fresh.version()
@@ -423,7 +436,8 @@ class Apply:
         await self.clock.sleep(SETTLE.total_seconds())
         while True:
             r.health = await health(self.device, self.spec)
-            bad = regressions(r.baseline, r.health, self.clock.now() - started, gone)
+            r.health_seconds = int(self.clock.now() - started)
+            bad = regressions(r.baseline, r.health, r.health_seconds)
             if not bad:
                 self.note("healthy")
                 return
@@ -450,12 +464,17 @@ class Apply:
             raise _Abort("no time left before the rollback fires")
         for name in scheduler_names(self.run):
             await self.device.remove("system/scheduler", {"name": name})
+        self._disarmed = True
         self.note("disarmed")
         # One more look: a rollback that fired in between leaves the marker and undoes the change.
-        if await self._fired():
+        try:
+            fired, missing = await self._look_after_disarm()
+        except RouterOSError as exc:
+            self._unconfirmed(exc.detail)
+            return
+        if fired:
             await self._settle_rollback("the rollback fired just before it was disarmed")
             return
-        missing = await self._converged()
         if missing:
             r.status = "rollback_failed"
             r.detail = (
@@ -466,12 +485,43 @@ class Apply:
             return
         r.status, r.detail = "kept", f"Applied {len(self.ops)} changes and kept them."
         self.note("kept")
-        # Tidying up can fail without undoing anything: the script is inert once its entries are gone.
+        await self._remove_spent_script()
+
+    async def _look_after_disarm(self) -> tuple[bool, list[Op]]:
+        """Whether the rollback fired, and what of the change is missing. Nothing is armed any more, so a read that
+        fails is tried again: rolling back a healthy change over one lost answer would be worse."""
+        for attempt in range(1, LOOKS_AFTER_DISARM + 1):
+            try:
+                return await self._fired(), await self._converged()
+            except RouterOSError:
+                if attempt == LOOKS_AFTER_DISARM:
+                    raise
+                logger.warning("apply %s: reading the device after disarming failed", self.run, exc_info=True)
+                await self.clock.sleep(POLL.total_seconds())
+        raise AssertionError("unreachable")
+
+    def _unconfirmed(self, why: str) -> None:
+        r = self.result
+        r.status = "rollback_failed"
+        r.detail = (
+            "The changes were applied and the rollback disarmed, but the device couldn't be read afterwards to "
+            f"confirm it ({why}). Nothing is armed and nothing was rolled back. Check the device: the next reconcile "
+            "plans whatever differs."
+        )
+        self.note("disarmed, but the device couldn't be read to confirm the change")
+
+    async def _remove_spent_script(self) -> None:
+        """Tidying up can fail without undoing anything: the script is inert once its entries are gone."""
         try:
             await self.device.remove("system/script", {"name": script_name(self.run)})
-        except RouterOSError:
+        except Exception:
             logger.warning("apply %s: removing the spent rollback script failed", self.run, exc_info=True)
             self.note("the spent rollback script is still on the device")
+
+    def _timer(self) -> str:
+        if self._at == datetime.min:
+            return "No rollback timer was armed yet"
+        return f"The armed entries still fire at {self._at:%H:%M:%S} device time and at boot"
 
     async def _roll_back(self, why: str) -> None:
         self.note(f"rolling back: {why}")
@@ -487,8 +537,7 @@ class Apply:
             r = self.result
             r.status = "rollback_failed"
             r.detail = (
-                f"Rolling back failed: {why}, and the rollback left no marker. The armed entries still fire at "
-                f"{self._at:%H:%M:%S} device time and at boot: check the device now."
+                f"Rolling back failed: {why}, and the rollback left no marker. {self._timer()}: check the device now."
             )
             self.note("the rollback left no marker")
 
@@ -499,6 +548,7 @@ class Apply:
         if await self._as_before() and not armed:
             r.status, r.detail = "rolled_back", f"Rolled back: {why}. The device is as it was before the plan."
             self.note("rolled back")
+            await self._remove_spent_script()
             return
         left = f" Still armed: {', '.join(armed)}." if armed else ""
         r.status = "rollback_failed"
@@ -512,24 +562,44 @@ class Apply:
         """The device can't be reached, as when a change cut sharpwire's own session: wait for its own timer, then
         look again before deciding."""
         r = self.result
-        wait = self._started + (self.rollback_after + DISARM_MARGIN).total_seconds() - self.clock.now()
-        self.note(f"can't reach the device: waiting {max(int(wait), 0)} s for its own rollback at T+N")
-        if wait > 0:
-            await self.clock.sleep(wait)
+        timed = self._at != datetime.min
+        if timed:
+            wait = self._started + (self.rollback_after + DISARM_MARGIN).total_seconds() - self.clock.now()
+            self.note(f"can't reach the device: waiting {max(int(wait), 0)} s for its own rollback at T+N")
+            if wait > 0:
+                await self.clock.sleep(wait)
+        else:
+            self.note("can't reach the device, and no rollback timer was armed yet")
+        reached = False
         try:
             async with self.connect() as fresh:
                 self.device = fresh
                 if await self._fired():
                     await self._settle_rollback(f"{why}; the device rolled itself back at T+N")
                     return
+                reached = True
         except Exception:
-            logger.warning("apply %s: the device is still unreachable after T+N", self.run, exc_info=True)
+            logger.warning("apply %s: the device is still unreachable", self.run, exc_info=True)
         r.status = "rollback_failed"
-        r.detail = (
-            f"{why[0].upper()}{why[1:]}, and the device couldn't be reached to roll back, or to check its own "
-            f"rollback after T+N ({self._at:%H:%M:%S} device time). Reach it another way and check it now."
-        )
-        self.note("unreachable after T+N")
+        start = f"{why[0].upper()}{why[1:]}, and the device couldn't be reached to roll back"
+        if not timed:
+            r.detail = (
+                f"{start}. No rollback timer was armed yet, so at most the rollback script was written. Reach it "
+                "another way and check it now."
+            )
+            self.note("unreachable, with no timer armed")
+        elif reached:
+            r.detail = (
+                f"{start}. It answers again after T+N ({self._at:%H:%M:%S} device time), but its own rollback hasn't "
+                "fired: the change may be in place with the rollback still armed. Check it now."
+            )
+            self.note("reachable after T+N, but the rollback hasn't fired")
+        else:
+            r.detail = (
+                f"{start}, or to check its own rollback after T+N ({self._at:%H:%M:%S} device time). Reach it another "
+                "way and check it now."
+            )
+            self.note("unreachable after T+N")
 
     async def _clean_up(self) -> None:
         for name in scheduler_names(self.run):

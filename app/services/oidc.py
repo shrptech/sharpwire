@@ -54,10 +54,12 @@ async def _get_json(http: httpx.AsyncClient, url: str, what: str) -> dict[str, A
     try:
         response = await http.get(url)
         response.raise_for_status()
-        document: dict[str, Any] = response.json()
-        return document
+        document = response.json()
     except (httpx.HTTPError, ValueError) as exc:
         raise OidcError(f"Couldn't read the {what} at {url}.") from exc
+    if not isinstance(document, dict):
+        raise OidcError(f"The {what} at {url} isn't a JSON object.")
+    return document
 
 
 async def endpoints(http: httpx.AsyncClient, issuer: str) -> Endpoints:

@@ -38,3 +38,14 @@ async def test_withdraw_matches_a_literal_prefix(session_factory: async_sessionm
         assert await alerts.withdraw(s, "target:core_a:") == 1
     async with session_factory() as s:
         assert [a.dedup_key for a in await alerts.open_alerts(s)] == ["2"]
+
+
+async def test_an_exact_withdraw_leaves_topics_that_only_start_the_same(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory.begin() as s:
+        await alerts.raise_alert(s, dedup_key="1", topic="target:a:apply", severity="critical", message="x")
+        await alerts.raise_alert(s, dedup_key="2", topic="target:a:apply-refused", severity="warning", message="x")
+        assert await alerts.withdraw(s, "target:a:apply", exact=True) == 1
+    async with session_factory() as s:
+        assert [a.dedup_key for a in await alerts.open_alerts(s)] == ["2"]

@@ -1,6 +1,7 @@
 """The RouterOS diff and plans, against device views of the example network."""
 
 import copy
+from ipaddress import IPv4Interface, IPv6Interface, IPv6Network
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ from app.drivers.routeros.fields import FIELDS, Field, normalise
 from app.drivers.routeros.plan import CORE_MENUS, LEAF_MENUS, fingerprint, plan_core, plan_leaf
 from app.drivers.routeros.render import render_core, render_leaf
 from app.drivers.routeros.resources import Resource, comment_text, item, marked, ordered, owned
-from app.intent.models import Lag, Leaf, Network, Node
+from app.intent.models import Lag, Leaf, Network, Node, VlanInterface
 from app.schemas.plan import PlanDraft
 from tests.drivers.routeros_device import device_view, link, row
 from tests.fixtures.example_network import CORES, FABRIC, LEAFS, NODES, example_network, sfp
@@ -43,6 +44,41 @@ def with_pve4() -> Network:
 
     leafs = tuple(leaf.model_copy(update={"bonds": (*leaf.bonds, bond(i))}) for i, leaf in enumerate(LEAFS))
     return Network(fabric=FABRIC, cores=CORES, leafs=leafs, nodes=(*NODES, Node(name="pve4", managed=True)))
+
+
+def with_vlan201() -> Network:
+    """The example network plus a second public VLAN, IPv6 only, on both cores."""
+    f = NETWORK.fabric
+    vlan = f.vlans[1].model_copy(
+        update={"vlan_id": 201, "name": "lab-public-201", "prefixes": (IPv6Network("2001:db8:70:201::/64"),)}
+    )
+    gateway = next(g for g in f.gateways if g.vlan_id == 200 and g.version == 6)
+    gateway = gateway.model_copy(
+        update={
+            "name": "vlan201-lab-public-201-v6",
+            "vlan_id": 201,
+            "virtual": IPv6Interface("2001:db8:70:201::1/64"),
+            "members": tuple(m.model_copy(update={"interface": "vlan201"}) for m in gateway.members),
+        }
+    )
+    fabric = f.model_copy(update={"vlans": (*f.vlans, vlan), "gateways": (*f.gateways, gateway)})
+    cores = tuple(
+        c.model_copy(
+            update={"vlan_interfaces": (*c.vlan_interfaces, VlanInterface(name="vlan201", vlan_id=201, mtu=1500))}
+        )
+        for c in CORES
+    )
+    return Network(fabric=fabric, cores=cores, leafs=LEAFS, nodes=NODES)
+
+
+def with_ipv4_mgmt_gateway() -> Network:
+    """The example network with a second gateway on the mgmt VLAN, for IPv4. Unvalidated: only the plan reads it."""
+    f = NETWORK.fabric
+    v6 = next(g for g in f.gateways if g.vlan_id == f.mgmt_vlan_id)
+    v4 = v6.model_copy(
+        update={"name": "vlan10-lab-infra-mgmt-v4", "vrid": 11, "virtual": IPv4Interface("10.0.10.1/24")}
+    )
+    return NETWORK.model_copy(update={"fabric": f.model_copy(update={"gateways": (*f.gateways, v4)})})
 
 
 def leaf_live_with_spare_port() -> dict[str, list[dict[str, str]]]:
@@ -168,6 +204,28 @@ def test_a_removed_node_loses_its_tags_then_its_bridge_port_then_its_bond() -> N
     assert draft.guard_violations == ()
     assert [w.code for w in draft.warnings] == ["mgmt_path", "leaf_mlag"]
     assert_converges(draft, smaller, leaf_live(), leaf=True)
+
+
+def test_a_new_public_vlan_adds_its_interface_then_its_gateway_then_the_address() -> None:
+    bigger = with_vlan201()
+
+    draft = plan_core(bigger, bigger.core_by_name["core-a"], core_live())
+
+    assert (GOLDEN / "core-a-add-vlan201.txt").read_text() == draft.diff
+    # core-a has the higher priority, so it's the core to go first: nothing to warn about.
+    assert draft.guard_violations == () and draft.warnings == ()
+    assert_converges(draft, bigger, core_live())
+
+
+def test_a_removed_public_vlan_loses_its_addresses_then_its_gateways_then_its_interface() -> None:
+    smaller = without_vlan200()
+    smaller = smaller.model_copy(update={"fabric": smaller.fabric.model_copy(update={"public_addresses_in_use": ()})})
+
+    draft = plan_core(smaller, smaller.core_by_name["core-a"], core_live())
+
+    assert (GOLDEN / "core-a-remove-vlan200.txt").read_text() == draft.diff
+    assert draft.guard_violations == () and draft.warnings == ()
+    assert_converges(draft, smaller, core_live())
 
 
 def test_a_hand_made_row_is_unmanaged_and_left_alone() -> None:
@@ -444,6 +502,32 @@ def test_changing_the_leaf_mgmt_address_violates_the_hard_guard() -> None:
     )
 
 
+def test_only_advertise_changing_on_the_leaf_mgmt_address_is_a_warning() -> None:
+    # NetBox can't say `advertise`, so "make NetBox match the device" couldn't be followed: the address stays put.
+    live = leaf_live()
+    row(live, "ipv6/address", interface="vlan10")["advertise"] = "true"
+
+    draft = plan_leaf(NETWORK, LEAF_A, live)
+
+    assert [op.describe() for op in draft.ops] == [
+        "~ /ipv6/address address=2001:db8:100::21/64 interface=vlan10: advertise: true -> no"
+    ]
+    assert draft.guard_violations == ()
+    assert [w.message for w in draft.warnings] == [
+        "leaf-a: the mgmt path changes: an address on the mgmt interface vlan10 (2001:db8:100::21/64)."
+    ]
+    assert_converges(draft, NETWORK, live, leaf=True)
+
+
+def test_disabling_the_leaf_mgmt_address_is_still_guarded() -> None:
+    live = leaf_live()
+    row(live, "ipv6/address", interface="vlan10")["disabled"] = "true"
+    draft = plan_leaf(NETWORK, LEAF_A, live)
+    assert [v.split(", which")[0] for v in draft.guard_violations] == [
+        "leaf-a: the plan changes an address on the mgmt interface vlan10 (2001:db8:100::21/64)"
+    ]
+
+
 def test_a_mgmt_mtu_change_is_a_warning() -> None:
     live = core_live()
     row(live, "interface/vlan", name="vlan10")["mtu"] = "1400"
@@ -586,6 +670,24 @@ def test_the_cores_own_session_path_is_guarded(change: object, violation: str) -
     assert violation in [v.split(", which")[0] for v in draft.guard_violations]
 
 
+def test_every_gateway_on_the_mgmt_vlan_is_guarded_not_only_the_first() -> None:
+    network = with_ipv4_mgmt_gateway()
+    core = network.core_by_name["core-a"]
+    live = device_view(render_core(network, core))
+    assert plan_core(network, core, live).empty
+    row(live, "interface/vrrp", name="vrrp10-v4")["vrid"] = "12"
+    row(live, "interface/vrrp", name="vrrp10-v6")["vrid"] = "12"
+    row(live, "ip/address", interface="vrrp10-v4")["disabled"] = "true"
+
+    draft = plan_core(network, core, live)
+
+    assert [v.split(", which")[0] for v in draft.guard_violations] == [
+        "core-a: the plan changes the mgmt gateway vrrp10-v4",
+        "core-a: the plan changes the mgmt gateway vrrp10-v6",
+        "core-a: the plan changes an address on vrrp10-v4 (10.0.10.1/24)",
+    ]
+
+
 def test_the_mgmt_gateways_priority_and_the_core_links_mtu_are_warnings() -> None:
     live = core_live()
     row(live, "interface/vrrp", name="vrrp10-v6")["priority"] = "50"
@@ -650,6 +752,39 @@ def test_moving_a_gateway_within_its_subnet_isnt_removing_it() -> None:
     assert draft.guard_violations == ()
 
 
+@pytest.mark.parametrize(
+    ("change", "op"),
+    [
+        (
+            lambda live: row(live, "interface/vlan", name="vlan200").update({"vlan-id": "201"}),
+            "~ /interface/vlan name=vlan200: vlan-id: 201 -> 200",
+        ),
+        (
+            lambda live: row(live, "interface/vrrp", name="vrrp200-v4").update(interface="vlan4000"),
+            "~ /interface/vrrp name=vrrp200-v4: interface: vlan4000 -> vlan200",
+        ),
+    ],
+)
+def test_moving_a_gateway_in_use_to_another_vlan_or_interface_is_guarded(change: object, op: str) -> None:
+    # No address op names the gateway: it stays on the interface that moves, and leaves the VLAN the VMs are on.
+    live = core_live()
+    change(live)  # type: ignore[operator]
+    draft = plan_core(NETWORK, CORE_A, live)
+    assert [o.describe() for o in draft.ops] == [op]
+    assert draft.guard_violations == (
+        "core-a: the plan moves the gateway of 198.51.100.0/26, which NetBox still has 1 addresses in "
+        "(198.51.100.10 first). Remove those first, or move the gateway by hand.",
+    )
+
+
+def test_moving_a_gateway_no_one_uses_is_allowed() -> None:
+    network = NETWORK.model_copy(update={"fabric": FABRIC.model_copy(update={"public_addresses_in_use": ()})})
+    live = core_live()
+    row(live, "interface/vlan", name="vlan200")["vlan-id"] = "201"
+    draft = plan_core(network, network.core_by_name["core-a"], live)
+    assert draft.ops and draft.guard_violations == ()
+
+
 def test_narrowing_the_public_range_on_a_leaf_in_use_is_guarded() -> None:
     group = NETWORK.fabric.public_group.model_copy(update={"last": 250})
     narrower = NETWORK.model_copy(update={"fabric": NETWORK.fabric.model_copy(update={"public_group": group})})
@@ -697,10 +832,12 @@ def test_removing_the_interface_mgmt_sits_on_violates_the_hard_guard() -> None:
 
     draft = plan_core(NETWORK, CORE_A, live)
 
-    # Moving vlan10 back to bridge1, and removing bridge-old from under it, both touch the session.
+    # Moving vlan10 back to bridge1, and removing bridge-old from under it, both touch the session. The move also
+    # takes the mgmt gateway with it, which the in-use guard can't check: mgmt is in no public range.
     assert [v.split(",")[0] for v in draft.guard_violations] == [
         "core-a: the plan changes the mgmt interface vlan10",
         "core-a: the plan changes bridge-old",
+        "core-a: the plan moves the gateway of 2001:db8:100::/64",
     ]
 
 
@@ -911,15 +1048,53 @@ def test_growing_a_subnet_isnt_removing_its_gateway() -> None:
     live = core_live()
     row(live, "ip/address", interface="vrrp200-v4")["address"] = "198.51.100.1/27"
     draft = plan_core(NETWORK, CORE_A, live)
-    # The plan moves the gateway from a /27 to the /26 that covers it: nothing in use is cut off.
-    assert {op.action for op in draft.ops} == {"add", "remove"} and draft.guard_violations == ()
+    # The plan moves the gateway from a /27 to the /26 that covers it: nothing in use is cut off. Make before break:
+    # the wider address is added before the narrower one goes, and the rollback does the same the other way round.
+    assert [op.describe() for op in draft.ops] == [
+        '+ /ip/address address=198.51.100.1/26 interface=vrrp200-v4 comment="vlan200-lab-public-200-v4 [sharpwire]"',
+        "- /ip/address address=198.51.100.1/27 interface=vrrp200-v4",
+    ]
+    assert [(op.action, op.key["address"]) for op in draft.inverse_ops] == [
+        ("add", "198.51.100.1/27"),
+        ("remove", "198.51.100.1/26"),
+    ]
+    assert draft.guard_violations == ()
+    assert_converges(draft, NETWORK, live)
 
 
 def test_widening_the_public_range_on_a_leaf_isnt_narrowing_it() -> None:
     group = NETWORK.fabric.public_group.model_copy(update={"last": 399})
     wider = NETWORK.model_copy(update={"fabric": NETWORK.fabric.model_copy(update={"public_group": group})})
     draft = plan_leaf(wider, wider.leafs[0], leaf_live())
-    assert draft.ops and draft.guard_violations == ()
+    # The wider row is added before the old one goes, so no public VLAN is ever without a row.
+    assert [op.describe() for op in draft.ops] == [
+        "+ /interface/bridge/vlan bridge=bridge1 vlan-ids=200-399 "
+        'tagged=bonding1,bonding11,bonding12,bonding101,bonding102,bonding103 comment="lab-public [sharpwire]"',
+        "- /interface/bridge/vlan bridge=bridge1 vlan-ids=200-299",
+    ]
+    assert [(op.action, op.key["vlan-ids"]) for op in draft.inverse_ops] == [("add", "200-299"), ("remove", "200-399")]
+    assert draft.guard_violations == ()
+    assert [w.message for w in draft.warnings] == ["leaf-a: the peer-link's VLANs change (200-299, 200-399)."]
+    assert_converges(draft, wider, leaf_live(), leaf=True)
+
+
+def test_a_bond_without_an_mlag_id_is_in_sync_however_the_device_shows_that() -> None:
+    # Left out, empty or `none`: which one a CRS317 shows hasn't been captured, so all three read as unset.
+    for shown in (None, "", "none"):
+        live = leaf_live()
+        peer_link = row(live, "interface/bonding", name="bonding1")
+        assert "mlag-id" not in peer_link
+        if shown is not None:
+            peer_link["mlag-id"] = shown
+        assert plan_leaf(NETWORK, LEAF_A, live).empty, shown
+    assert normalise(FIELDS["interface/bonding"]["mlag-id"], "none") is None
+
+
+def test_dynamic_rows_are_dropped_however_the_flag_is_written() -> None:
+    live = core_live()
+    live["ipv6/address"].append({".id": "*98", "address": "fe80::2/64", "interface": "vlan4000", "dynamic": "yes"})
+    live["ipv6/address"].append({".id": "*99", "address": "fe80::1/64", "interface": "vlan4000", "dynamic": "true"})
+    assert [r for r in routeros_diff.live_rows(live, "ipv6/address") if "dynamic" in r] == []
 
 
 def test_a_hand_made_vrrp_with_the_same_vrid_stops_the_plan() -> None:
@@ -954,3 +1129,13 @@ def test_a_value_cant_fake_the_diffs_layout() -> None:
         line
         == '~ /interface/vlan name=vlan200: comment: (default) -> "x\\" -> \\"y\\"\\n- /ip/firewall/filter chain=input\\u202e"'
     )
+
+
+def test_a_plan_that_wouldnt_converge_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A fault in the diff, stood in for by ops that change nothing: applying them would only end in a rollback.
+    live = core_live()
+    row(live, "interface/vrrp", name="vrrp200-v4")["priority"] = "150"
+    plan_core(NETWORK, CORE_A, live)
+    monkeypatch.setattr(routeros_diff, "simulate", lambda live, ops, menus: live)
+    with pytest.raises(LiveStateError, match=r"wouldn.t make it match NetBox: .*vrrp200-v4"):
+        plan_core(NETWORK, CORE_A, live)

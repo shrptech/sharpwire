@@ -1,8 +1,13 @@
 """Reading intent from NetBox's GraphQL API (NetBox 4.7, with the sharpwire plugin's custom fields, roles and tags).
 
 The intent builder (`app/intent/builder.py`) reads a snapshot: one list per kind of object, saved as is for test
-fixtures (tests/fixtures/netbox/). Only fabric objects are read: those tagged `sharpwire-managed`, and of devices,
-VLANs and prefixes only the active ones. NetBox caps every list at MAX_PAGE_SIZE, so each list is read page by page.
+fixtures (tests/fixtures/netbox/). Only fabric objects are read: those tagged `sharpwire-managed`, and of VLANs and
+prefixes only the active ones. Devices of every status are read: the builder plans only the active cores and leafs, and
+a node that isn't active is still the far end of its leaf bonds.
+
+NetBox caps every list at MAX_PAGE_SIZE, so each list is read page by page. A list nested in a row (a device's
+interfaces, an interface's VLANs and addresses) is capped too, silently, and can't be paged from here. So each is asked
+for one row past the longest one read, and the snapshot is refused when NetBox has one (`_refuse_cut_lists`).
 
 The lists are separate requests, so an edit in NetBox while they're read can land between them. A plan's stale check
 (docs/03-pipeline-and-validation.md) catches that.
@@ -36,9 +41,12 @@ def _strings(values: tuple[str, ...]) -> str:
 _TAGGED = f'tags: {{slug: {{exact: "{TAG}"}}}}'
 _ACTIVE = "status: {exact: STATUS_ACTIVE}"
 
+_DEVICES = f"filters: {{role: {{slug: {{in_list: {_strings(DEVICE_ROLES)}}}}}, {_TAGGED}}}"
+_FHRP_GROUPS = f"filters: {{{_TAGGED}}}"
+
 LIST_QUERIES = {
     "device_list": f"""
-  device_list(filters: {{role: {{slug: {{in_list: {_strings(DEVICE_ROLES)}}}}}, {_TAGGED}}}, {{page}}) {{
+  device_list({_DEVICES}, {{page}}) {{
     name
     status
     role {{ slug }}
@@ -91,7 +99,7 @@ LIST_QUERIES = {
     role {{ slug }}
   }}""",
     "fhrp_group_list": f"""
-  fhrp_group_list(filters: {{{_TAGGED}}}, {{page}}) {{
+  fhrp_group_list({_FHRP_GROUPS}, {{page}}) {{
     id
     name
     protocol
@@ -118,7 +126,50 @@ def public_addresses_query(ranges: list[str]) -> str:
   }}"""
 
 
+def _past(field: str, rows: list[Any]) -> str:
+    """One row of a nested list, past the longest one in `rows`."""
+    longest = max((len(row.get(field) or []) for row in rows), default=0)
+    return f"more_{field}: {field}(pagination: {{offset: {longest}, limit: 1}}) {{ id }}"
+
+
+# The nested lists of the snapshot, by the key of the query that checks them.
+CUT_LISTS = {
+    "cut_interfaces": "interfaces",
+    "cut_interface_lists": "interfaces' tagged VLANs or IP addresses",
+    "cut_fhrp_addresses": "IP addresses",
+}
+
+
+def cut_list_queries(snapshot: dict[str, Any]) -> dict[str, str]:
+    """A query per entry of CUT_LISTS. A row under a `more_` alias in its answer means NetBox cut that list short."""
+    devices = snapshot["device_list"]
+    interfaces = [i for d in devices for i in d.get("interfaces") or []]
+    return {
+        "cut_interfaces": f"""
+  cut_interfaces: device_list({_DEVICES}, {{page}}) {{
+    name
+    {_past("interfaces", devices)}
+  }}""",
+        # Read after cut_interfaces, so every interface is in this answer too.
+        "cut_interface_lists": f"""
+  cut_interface_lists: device_list({_DEVICES}, {{page}}) {{
+    name
+    interfaces {{
+      {_past("tagged_vlans", interfaces)}
+      {_past("ip_addresses", interfaces)}
+    }}
+  }}""",
+        "cut_fhrp_addresses": f"""
+  cut_fhrp_addresses: fhrp_group_list({_FHRP_GROUPS}, {{page}}) {{
+    name
+    {_past("ip_addresses", snapshot["fhrp_group_list"])}
+  }}""",
+    }
+
+
 PAGE_SIZE = 1000
+# No fabric has this many rows in one list: reading on would mean NetBox ignores the offset.
+MAX_ROWS = 100_000
 
 
 class NetBoxError(Exception):
@@ -153,7 +204,33 @@ async def _fetch(netbox_url: str, netbox_token: str, client: httpx.AsyncClient) 
         if ranges
         else []
     )
+    await _refuse_cut_lists(netbox_url, netbox_token, client, snapshot)
     return snapshot
+
+
+async def _refuse_cut_lists(
+    netbox_url: str, netbox_token: str, client: httpx.AsyncClient, snapshot: dict[str, Any]
+) -> None:
+    """Fails when NetBox holds more rows of a nested list than it returned.
+
+    A device missing some of its interfaces would otherwise look like one whose bonds were removed in NetBox.
+    """
+    for key, body in cut_list_queries(snapshot).items():
+        for row in await _list(netbox_url, netbox_token, client, key, body):
+            if _has_more(row):
+                raise NetBoxError(
+                    f"NetBox returned only part of {row.get('name') or 'an unnamed object'}'s {CUT_LISTS[key]}: "
+                    "it has more than NetBox's MAX_PAGE_SIZE. Raise MAX_PAGE_SIZE in NetBox's configuration."
+                )
+
+
+def _has_more(value: Any) -> bool:
+    """Whether a row of a cut-list answer has anything under a `more_` alias."""
+    if isinstance(value, list):
+        return any(_has_more(v) for v in value)
+    if isinstance(value, dict):
+        return any(bool(v) if k.startswith("more_") else _has_more(v) for k, v in value.items())
+    return False
 
 
 async def _list(netbox_url: str, netbox_token: str, client: httpx.AsyncClient, key: str, body: str | None) -> list[Any]:
@@ -166,6 +243,11 @@ async def _list(netbox_url: str, netbox_token: str, client: httpx.AsyncClient, k
         if not page:
             return rows
         rows += page
+        if len(rows) > MAX_ROWS:
+            raise NetBoxError(
+                f"NetBox returned more than {MAX_ROWS} rows for {key}, so sharpwire stopped reading. "
+                "Check what is tagged sharpwire-managed, and the public ranges."
+            )
 
 
 async def _post(netbox_url: str, netbox_token: str, client: httpx.AsyncClient, query: str) -> dict[str, Any]:

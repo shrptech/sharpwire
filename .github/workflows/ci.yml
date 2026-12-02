@@ -84,6 +84,10 @@ jobs:
       ROUTEROS_PASSWORD: ci-placeholder-password
       ROUTEROS_CA_FILE: /nonexistent/routeros-ca.pem
       API_TOKEN: ci-placeholder-token
+      OIDC_ISSUER: https://idm.ci.invalid/oauth2/openid/sharpwire
+      OIDC_CLIENT_ID: sharpwire
+      OIDC_CLIENT_SECRET: ci-placeholder-client-secret
+      PUBLIC_URL: https://sharpwire.ci.invalid
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.0
@@ -95,11 +99,7 @@ jobs:
       - name: alembic upgrade head
         run: uv run alembic upgrade head
       - name: latest migration downgrades and re-applies
-        # Skipped until the first revision exists.
-        run: |
-          if ls alembic/versions/*.py >/dev/null 2>&1; then
-            uv run alembic downgrade -1 && uv run alembic upgrade head
-          fi
+        run: uv run alembic downgrade -1 && uv run alembic upgrade head
 
   # The node helper runs on the python3 Proxmox VE 9 ships, not the controller's, so it's tested on that too.
   node-helper:

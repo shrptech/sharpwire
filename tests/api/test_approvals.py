@@ -1,7 +1,9 @@
 """Approve, reject and apply through the API, with the audit log (docs/06-drift-and-approvals.md#approvals)."""
 
 import copy
+import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -11,9 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api._deps import Person, get_session, require_person
 from app.jobs import reconcile
 from app.main import create_app
+from app.models.alert import Alert
+from app.models.audit import AuditLog
 from app.models.job import Job
 from app.models.plan import Plan
 from app.models.run import Run
+from app.models.target import Target
+from app.services import alerts
 from tests.api.test_api import CAPTURE, TOKEN
 from tests.jobs.test_reconcile import Devices, sources
 
@@ -132,6 +138,54 @@ async def test_a_rejected_plan_isnt_raised_again(
         assert await s.scalar(select(Plan).where(Plan.status == "open")) is not None
 
 
+@pytest.mark.parametrize("between", ["another plan", "in sync"])
+async def test_a_rejection_ends_once_the_target_is_seen_in_another_state(
+    person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession], between: str
+) -> None:
+    devices = Devices()
+    in_sync = copy.deepcopy(devices.live["core-a"])
+    plan_id = await drift(session_factory, devices)
+    drifted = copy.deepcopy(devices.live["core-a"])
+    await person_api.post(f"/api/plans/{plan_id}/reject")
+
+    if between == "in sync":
+        devices.live["core-a"] = in_sync
+    else:
+        devices.live["core-a"]["interface/vrrp"][0]["priority"] = "150"
+    await reconcile.run(session_factory, sources(devices))
+    # Back to exactly what was rejected, some time later: it's raised again, not hidden for good.
+    devices.live["core-a"] = drifted
+    await reconcile.run(session_factory, sources(devices))
+
+    async with session_factory() as s:
+        rejected = await s.get(Plan, uuid.UUID(plan_id))
+        again = await s.scalar(select(Plan).where(Plan.status == "open"))
+    assert rejected is not None and again is not None
+    assert again.hash == rejected.hash and again.id != rejected.id and rejected.status == "rejected"
+    alerts = (await person_api.get("/api/alerts", headers=TOKEN)).json()
+    assert [a["topic"] for a in alerts["items"]] == ["target:core-a:drift"]
+
+
+async def test_a_plan_whose_apply_is_queued_cant_be_rejected_or_applied_again(
+    person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    plan_id = await drift(session_factory)
+    await person_api.post(f"/api/plans/{plan_id}/approve")
+    assert (await person_api.post(f"/api/plans/{plan_id}/apply")).status_code == 202
+
+    for action in ("apply", "reject"):
+        refused = await person_api.post(f"/api/plans/{plan_id}/{action}")
+        assert refused.status_code == 409 and refused.json() == {
+            "detail": "The plan is being applied. Wait for its run to finish.",
+            "error_code": "plan_being_applied",
+        }
+    async with session_factory() as s:
+        assert list(await s.scalars(select(Job.status).where(Job.kind == "apply"))) == ["queued"]
+        assert await s.scalar(select(Plan.status)) == "approved"
+    audit = (await person_api.get("/api/audit", headers=TOKEN)).json()
+    assert [e["action"] for e in audit["items"]] == ["apply", "approve"]
+
+
 async def test_an_approved_plan_survives_a_reconcile_that_finds_it_again(
     person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
@@ -172,3 +226,130 @@ async def test_runs_are_listed_with_their_export_apart(
     assert export["export"] == "# export"
     missing = await person_api.get("/api/runs/00000000-0000-0000-0000-000000000000", headers=TOKEN)
     assert missing.status_code == 404 and missing.json()["error_code"] == "run_not_found"
+
+
+async def test_apply_on_a_leaf_plan_is_refused_before_anything_is_recorded(
+    person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    plan_id = await drift(session_factory)
+    async with session_factory.begin() as s:
+        leaf = await s.scalar(select(Target).where(Target.name == "leaf-a"))
+        assert leaf is not None and leaf.kind == "leaf"
+        await s.execute(update(Plan).values(target_id=leaf.id))
+    assert (await person_api.post(f"/api/plans/{plan_id}/approve")).status_code == 200
+
+    response = await person_api.post(f"/api/plans/{plan_id}/apply")
+
+    assert response.status_code == 409 and response.json() == {
+        "detail": "Leafs are applied from build step 7, after the hardware spikes. Apply it by hand for now.",
+        "error_code": "leaf_apply_not_built",
+    }
+    async with session_factory() as s:
+        assert list(await s.scalars(select(Job).where(Job.kind == "apply"))) == []
+        assert list(await s.scalars(select(AuditLog.action))) == ["approve"]
+        plan = await s.get(Plan, uuid.UUID(plan_id))
+    assert plan is not None and plan.apply_requested_by is None and plan.status == "approved"
+
+
+async def rolled_back(session_factory: async_sessionmaker[AsyncSession], plan_id: str) -> Run:
+    """A run on the plan's target that changed it and didn't end kept, with its alert and an apply-refused one."""
+    async with session_factory.begin() as s:
+        plan = await s.get(Plan, uuid.UUID(plan_id))
+        assert plan is not None
+        run = Run(
+            target_id=plan.target_id,
+            plan_id=plan.id,
+            status="rolled_back",
+            detail="Rolled back: ping 2001:db8:100::1 is no reply.",
+            finished_at=datetime.now(UTC),
+        )
+        s.add(run)
+        await s.flush()
+        for topic, severity in (("apply", "critical"), ("apply-refused", "warning")):
+            await alerts.raise_alert(
+                s,
+                dedup_key=f"{topic}:{run.id}",
+                topic=f"target:core-a:{topic}",
+                severity=severity,  # type: ignore[arg-type]
+                message=f"core-a: {topic}",
+                target_id=plan.target_id,
+            )
+    return run
+
+
+async def test_settling_a_run_withdraws_its_alert_and_is_audited(
+    api: httpx.AsyncClient, person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    run = await rolled_back(session_factory, await drift(session_factory))
+
+    # The token alone settles nothing.
+    refused = await api.post(f"/api/runs/{run.id}/settle", headers=TOKEN)
+    assert refused.status_code == 401 and refused.json()["error_code"] == "login_required"
+
+    settled = await person_api.post(f"/api/runs/{run.id}/settle")
+    assert settled.status_code == 200
+    assert settled.json()["settled_by"] == "ada" and settled.json()["settled_at"] is not None
+    # Only the run's own alert: a refused apply's is about another attempt, and stays.
+    open_topics = {a["topic"] for a in (await person_api.get("/api/alerts", headers=TOKEN)).json()["items"]}
+    assert open_topics == {"target:core-a:drift", "target:core-a:apply-refused"}
+    (entry,) = (await person_api.get("/api/audit", headers=TOKEN)).json()["items"]
+    assert (entry["action"], entry["actor"], entry["resource_type"], entry["resource_id"]) == (
+        "settle",
+        "ada",
+        "run",
+        str(run.id),
+    )
+    assert entry["metadata"] == {"status": "rolled_back", "detail": "Rolled back: ping 2001:db8:100::1 is no reply."}
+    assert entry["ip_address"] == "192.0.2.7"
+
+    again = await person_api.post(f"/api/runs/{run.id}/settle")
+    assert again.status_code == 409 and again.json() == {
+        "detail": "Only a finished run that didn't end kept needs settling.",
+        "error_code": "run_not_unsettled",
+    }
+    missing = await person_api.post(f"/api/runs/{uuid.uuid4()}/settle")
+    assert missing.status_code == 404 and missing.json()["error_code"] == "run_not_found"
+    assert (await person_api.get("/api/audit", headers=TOKEN)).json()["total"] == 1
+
+
+@pytest.mark.parametrize("status", ["kept", "applying", "refused", "stale"])
+async def test_a_run_that_needs_no_settling_cant_be_settled(
+    person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession], status: str
+) -> None:
+    run = await rolled_back(session_factory, await drift(session_factory))
+    async with session_factory.begin() as s:
+        await s.execute(update(Run).values(status=status))
+    response = await person_api.post(f"/api/runs/{run.id}/settle")
+    assert response.status_code == 409 and response.json()["error_code"] == "run_not_unsettled"
+    async with session_factory() as s:
+        assert (await s.scalar(select(Run.settled_at))) is None
+        assert await s.scalar(select(AuditLog)) is None
+        # Its alert stays open.
+        assert len(await alerts.open_alerts(s, "target:core-a:apply")) == 2
+
+
+async def test_an_alert_is_acknowledged_through_the_api_by_a_person_only(
+    api: httpx.AsyncClient, person_api: httpx.AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    await drift(session_factory)
+    async with session_factory() as s:
+        alert = await s.scalar(select(Alert))
+    assert alert is not None
+
+    refused = await api.post(f"/api/alerts/{alert.id}/ack", headers=TOKEN)
+    assert refused.status_code == 401 and refused.json()["error_code"] == "login_required"
+
+    seen = await person_api.post(f"/api/alerts/{alert.id}/ack")
+    assert seen.status_code == 200
+    body = seen.json()
+    assert body["acknowledged_by"] == "ada" and body["acknowledged_at"] is not None and body["resolved_at"] is None
+    (entry,) = (await person_api.get("/api/audit", headers=TOKEN)).json()["items"]
+    assert (entry["action"], entry["resource_type"], entry["resource_id"]) == ("acknowledge", "alert", str(alert.id))
+    assert entry["metadata"] == {"message": alert.message}
+
+    missing = await person_api.post(f"/api/alerts/{uuid.uuid4()}/ack")
+    assert missing.status_code == 404 and missing.json() == {
+        "detail": "There's no alert with that ID.",
+        "error_code": "alert_not_found",
+    }
+    assert (await person_api.get("/api/audit", headers=TOKEN)).json()["total"] == 1
