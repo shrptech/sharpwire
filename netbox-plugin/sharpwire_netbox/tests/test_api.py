@@ -1,3 +1,5 @@
+from core.models import ObjectChange
+from django.contrib.contenttypes.models import ContentType
 from django.urls import reverse
 from ipam.models import VRF, Prefix
 from rest_framework import status
@@ -158,3 +160,64 @@ class VNetTest(PluginAPITestMixin, APIViewTestCases.APIViewTestCase):
         self.assertEqual(vnet.status, "active")
         # The PATCH left its subnets alone.
         self.assertEqual(list(vnet.subnets.all()), [self.prefixes[0]])
+
+    def _last_change(self, vnet: VNet) -> ObjectChange:
+        changes = ObjectChange.objects.filter(
+            changed_object_type=ContentType.objects.get_for_model(VNet), changed_object_id=vnet.pk
+        )
+        return changes.order_by("-time").first()
+
+    def test_the_changelog_of_an_added_subnet_shows_the_vnet_planned(self) -> None:
+        # Only adding: no removal comes first to re-plan the VNet before NetBox writes the entry.
+        vnet = VNet.objects.get(vni=201)
+        VNet.objects.filter(pk=vnet.pk).update(status="active")
+        self.add_permissions("sharpwire_netbox.change_vnet", "ipam.view_prefix")
+        response = self.client.patch(
+            self._get_detail_url(vnet), {"subnets": [self.prefixes[3].pk]}, format="json", **self.header
+        )
+        self.assertHttpStatus(response, status.HTTP_200_OK)
+        self.assertEqual(response.data["status"]["value"], "planned")
+        vnet.refresh_from_db()
+        self.assertEqual(vnet.status, "planned")
+        change = self._last_change(vnet)
+        self.assertEqual(change.prechange_data["status"], "active")
+        self.assertEqual(change.postchange_data["status"], "planned")
+
+    def test_the_changelog_of_a_removed_subnet_shows_the_vnet_planned(self) -> None:
+        vnet = VNet.objects.get(vni=200)
+        VNet.objects.filter(pk=vnet.pk).update(status="active")
+        self.add_permissions("sharpwire_netbox.change_vnet", "ipam.view_prefix")
+        response = self.client.patch(self._get_detail_url(vnet), {"subnets": []}, format="json", **self.header)
+        self.assertHttpStatus(response, status.HTTP_200_OK)
+        vnet.refresh_from_db()
+        self.assertEqual(vnet.status, "planned")
+        change = self._last_change(vnet)
+        self.assertEqual(change.postchange_data["status"], "planned")
+
+    def test_sending_the_same_subnets_keeps_an_active_vnet_active(self) -> None:
+        vnet = VNet.objects.get(vni=200)
+        VNet.objects.filter(pk=vnet.pk).update(status="active")
+        self.add_permissions("sharpwire_netbox.change_vnet", "ipam.view_prefix")
+        response = self.client.patch(
+            self._get_detail_url(vnet), {"subnets": [self.prefixes[0].pk]}, format="json", **self.header
+        )
+        self.assertHttpStatus(response, status.HTTP_200_OK)
+        vnet.refresh_from_db()
+        self.assertEqual(vnet.status, "active")
+
+    def test_a_subnets_prefix_cant_leave_the_zone_vrf_through_the_api(self) -> None:
+        prefix = self.prefixes[0]
+        spare = VRF.objects.create(name="vrf_spare")
+        self.add_permissions("ipam.change_prefix", "ipam.view_vrf")
+        url = reverse("ipam-api:prefix-detail", kwargs={"pk": prefix.pk})
+        for vrf in (None, spare.pk):
+            response = self.client.patch(url, {"vrf": vrf}, format="json", **self.header)
+            self.assertHttpStatus(response, status.HTTP_400_BAD_REQUEST)
+            self.assertIn("it must stay in VRF vrf_public", str(response.data))
+            prefix.refresh_from_db()
+            self.assertEqual(prefix.vrf.name, "vrf_public")
+        # Other edits of the prefix go through, and so does moving a prefix no VNet has.
+        response = self.client.patch(url, {"description": "kept"}, format="json", **self.header)
+        self.assertHttpStatus(response, status.HTTP_200_OK)
+        free = reverse("ipam-api:prefix-detail", kwargs={"pk": self.prefixes[3].pk})
+        self.assertHttpStatus(self.client.patch(free, {"vrf": spare.pk}, format="json", **self.header), 200)

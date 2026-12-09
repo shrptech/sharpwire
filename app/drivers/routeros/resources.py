@@ -14,7 +14,8 @@ without touching it (docs/04-drivers.md#routeros-cores-and-leafs).
 Ordered menus (routing filter rules) are identified by chain plus a sharpwire comment, which the driver keeps unique
 (RouterOS itself accepts duplicate comments). Their `position` within the chain is kept separately: it isn't part of
 the identity, so inserting a rule doesn't change the identity of the rules after it. On the device, order comes
-from `.nextid` (spikes/routeros/FINDINGS.md, Q5).
+from `.nextid` (spikes/routeros/FINDINGS.md, Q5). They're kept for build step 6 (BGP from NetBox): no render emits an
+ordered or routing row yet, so `ordered` and the diff's handling of it are reached only by tests.
 
 Property names are RouterOS 7 names, verified on RouterOS 7.25.1: every line of the core golden file was accepted
 by a CHR (spikes/routeros/FINDINGS.md). Any correction belongs here and in render.py, nowhere else.
@@ -23,6 +24,8 @@ by a CHR (spikes/routeros/FINDINGS.md). Any correction belongs here and in rende
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
+
+from app.drivers.routeros.script import quote
 
 ResourceKind = Literal["item", "baseline"]
 
@@ -104,15 +107,8 @@ def ordered(path: str, chain: str, name: str, position: int, *fields: tuple[str,
     )
 
 
-def _quote(value: str) -> str:
-    if value and all((c.isascii() and c.isalnum()) or c in "-_.:/,=" for c in value):
-        return value
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
-    return f'"{escaped}"'
-
-
 def _assignments(fields: Iterable[tuple[str, str]]) -> str:
-    return " ".join(f"{k}={_quote(v)}" for k, v in fields)
+    return " ".join(f"{k}={quote(v, bare=True)}" for k, v in fields)
 
 
 def to_rsc(resources: Iterable[Resource]) -> str:
@@ -126,7 +122,7 @@ def to_rsc(resources: Iterable[Resource]) -> str:
         if r.kind == "item":
             lines.append(f"add {_assignments(r.fields)}")
         else:
-            where = " ".join(f"{k}={_quote(v)}" for k, v in r.key)
+            where = _assignments(r.key)
             rest = [(k, v) for k, v in r.fields if k not in r.key_fields]
             lines.append(f"set [find {where}] {_assignments(rest)}")
     return "\n".join(lines) + "\n"

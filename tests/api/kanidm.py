@@ -4,6 +4,7 @@ import base64
 import hashlib
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -27,6 +28,11 @@ class FakeKanidm:
         self.sign_with: Any = self.key
         self.nonce_override: str | None = None
         self.down = False
+        # For forged tokens: the header's kid (None leaves it out), and another way to mint the token from its claims.
+        self.kid: str | None = KID
+        self.mint: Callable[[dict[str, Any]], str] | None = None
+        # Answers the discovery request with this instead, when set.
+        self.discovery: Any = None
 
     def jwk(self) -> dict[str, Any]:
         numbers = self.key.public_key().public_numbers()
@@ -49,6 +55,8 @@ class FakeKanidm:
             raise httpx.ConnectError("down")
         path = request.url.path
         if path.endswith("/.well-known/openid-configuration"):
+            if self.discovery is not None:
+                return httpx.Response(200, json=self.discovery)
             base = ISSUER.rstrip("/")
             return httpx.Response(
                 200,
@@ -69,7 +77,7 @@ class FakeKanidm:
             if (
                 issued is None
                 or issued["challenge"] != challenge
-                or form["client_secret"] != get_settings().oidc_client_secret
+                or form["client_secret"] != get_settings().oidc_client_secret.get_secret_value()
             ):
                 return httpx.Response(400, json={"error": "invalid_grant"})
             now = int(time.time())
@@ -82,7 +90,13 @@ class FakeKanidm:
                 "nonce": self.nonce_override or issued["nonce"],
                 **self.claims,
             }
-            token = jwt.encode(claims, self.sign_with, algorithm="ES256", headers={"kid": KID})
+            # A claim set to None is left out of the token.
+            claims = {k: v for k, v in claims.items() if v is not None}
+            if self.mint is not None:
+                token = self.mint(claims)
+            else:
+                headers = {"kid": self.kid} if self.kid else {}
+                token = jwt.encode(claims, self.sign_with, algorithm="ES256", headers=headers)
             return httpx.Response(200, json={"id_token": token, "access_token": "unused", "token_type": "Bearer"})
         return httpx.Response(404)
 

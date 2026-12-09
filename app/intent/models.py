@@ -30,7 +30,7 @@ class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-def _inside(a: Prefix, b: Prefix) -> bool:
+def inside(a: Prefix, b: Prefix) -> bool:
     if isinstance(a, IPv4Network) and isinstance(b, IPv4Network):
         return a.subnet_of(b)
     if isinstance(a, IPv6Network) and isinstance(b, IPv6Network):
@@ -110,14 +110,6 @@ class Fabric(_Frozen):
     def vlan_name(self, vlan_id: int) -> str:
         vlan = self.vlan_by_id.get(vlan_id)
         return vlan.name if vlan else ""
-
-    @property
-    def mgmt(self) -> FabricVlan:
-        return self.vlan_by_id[self.mgmt_vlan_id]
-
-    @property
-    def core_link(self) -> FabricVlan:
-        return self.vlan_by_id[self.core_link_vlan_id]
 
     @property
     def public_vlans(self) -> tuple[FabricVlan, ...]:
@@ -278,7 +270,7 @@ class Network(_Frozen):
         return self
 
     def _vlan_errors(self) -> list[str]:
-        """The public VLAN group, the public subnets and the public ranges."""
+        """The public VLAN group, the public subnets and the public ranges, which stay clear of the infra prefixes."""
         f = self.fabric
         g = f.public_group
         errors: list[str] = []
@@ -291,12 +283,26 @@ class Network(_Frozen):
                 errors.append(f"Public VLAN {v.vlan_id} is outside the public VLAN group's range {g.first}-{g.last}.")
             subnets += [(v, p) for p in v.prefixes]
         for v, p in subnets:
-            if not any(_inside(p, r) for r in f.public_ranges):
+            if not any(inside(p, r) for r in f.public_ranges):
                 errors.append(f"Public subnet {p} on VLAN {v.vlan_id} isn't inside a public range.")
         for i, (va, a) in enumerate(subnets):
             for vb, b in subnets[i + 1 :]:
                 if a.overlaps(b):
                     errors.append(f"Public subnets {a} (VLAN {va.vlan_id}) and {b} (VLAN {vb.vlan_id}) overlap.")
+        # A public prefix that covers an infra one would put mgmt or the core links on a VLAN the VMs are on.
+        infra: dict[Prefix, str] = {f.loopback_prefix: "the loopback prefix"}
+        for vid, what in ((f.mgmt_vlan_id, "the mgmt subnet"), (f.core_link_vlan_id, "the core link subnet")):
+            vlan = f.vlan_by_id.get(vid)
+            infra.update(dict.fromkeys(vlan.prefixes if vlan else (), what))
+        infra.update({a.network: "the cores' direct link" for c in self.cores for a in c.direct.addresses})
+        public = [
+            *((f"Public range {r}", r) for r in f.public_ranges),
+            *((f"Public subnet {p} on VLAN {v.vlan_id}", p) for v, p in subnets),
+        ]
+        for label, p in public:
+            for other, what in infra.items():
+                if p.overlaps(other):
+                    errors.append(f"{label} overlaps {what} {other}.")
         return errors
 
     def _core_errors(self) -> list[str]:
@@ -348,9 +354,13 @@ class Network(_Frozen):
                     f"Core {c.name}'s {c.lag.name} must have a member cabled to each leaf "
                     f"({', '.join(sorted(leaf_names))}); it reaches {', '.join(sorted(reached - {''})) or 'none'}."
                 )
-            for p in (*c.lag.members, c.direct.port):
-                if p.l2mtu < p.mtu + 4:
-                    errors.append(f"Core {c.name} port {p.name} needs l2mtu of at least {p.mtu + 4}.")
+            for p, mtu in (*((m, max(m.mtu, c.lag.mtu)) for m in c.lag.members), (c.direct.port, c.direct.port.mtu)):
+                if p.l2mtu < mtu + 4:
+                    errors.append(f"Core {c.name} port {p.name} needs l2mtu of at least {mtu + 4}.")
+            if c.lag.mlag_id is not None:
+                errors.append(
+                    f"Core {c.name}'s {c.lag.name} has an mlag-id. Remove it: only the leafs' bonds have one."
+                )
             for iface in c.vlan_interfaces:
                 if iface.mtu is not None and iface.mtu > c.lag.mtu:
                     errors.append(
@@ -384,13 +394,17 @@ class Network(_Frozen):
         return errors
 
     def _gateway_errors(self) -> list[str]:
-        """One VRRP group per gatewayed VLAN and family with a subnet, on both cores, with distinct priorities."""
+        """One VRRP group per gatewayed VLAN and family with a subnet, on both cores, with distinct priorities and,
+        within a VLAN, distinct VRIDs."""
         f = self.fabric
         errors: list[str] = []
         by_vlan_family = Counter((g.vlan_id, g.version) for g in f.gateways)
         for (vid, version), count in by_vlan_family.items():
             if count > 1:
                 errors.append(f"VLAN {vid} has {count} IPv{version} FHRP groups. It can have one.")
+        for (vid, vrid), count in Counter((g.vlan_id, g.vrid) for g in f.gateways).items():
+            if count > 1:
+                errors.append(f"VLAN {vid} has {count} FHRP groups with group ID {vrid}. Give each its own VRID.")
         for v in f.gatewayed_vlans:
             for p in v.prefixes:
                 if (v.vlan_id, p.version) not in by_vlan_family:
@@ -445,7 +459,7 @@ class Network(_Frozen):
         return errors
 
     def _address_errors(self) -> list[str]:
-        """Every address on a fabric VLAN lies inside its prefix, and no address is used twice."""
+        """Every address on a fabric VLAN lies inside its prefix of that family, and no address is used twice."""
         f = self.fabric
         errors: list[str] = []
         seen: dict[object, list[str]] = {}
@@ -457,8 +471,21 @@ class Network(_Frozen):
             vlan = f.vlan_by_id.get(iface.vlan_id)
             for address in iface.addresses:
                 seen.setdefault(address.ip, []).append(owner)
-                prefix = vlan.prefix(address.version) if vlan else None
-                if prefix is not None and not is_vrrp_source(address) and not _inside(address.network, prefix):
+                # A public VLAN without a subnet is reported with the cores: no address belongs there at all.
+                if vlan is None or (vlan.role == "public" and not vlan.prefixes):
+                    continue
+                prefix = vlan.prefix(address.version)
+                if is_vrrp_source(address):
+                    if prefix is None:
+                        errors.append(
+                            f"{owner} has the link-local {address} on VLAN {iface.vlan_id}, which has no IPv4 subnet. "
+                            "Remove it: only IPv4 VRRP needs one."
+                        )
+                elif prefix is None:
+                    errors.append(
+                        f"{owner} has {address} on VLAN {iface.vlan_id}, which has no IPv{address.version} prefix."
+                    )
+                elif not inside(address.network, prefix):
                     errors.append(f"{owner} has {address} on VLAN {iface.vlan_id}, which isn't inside {prefix}.")
         for c in self.cores:
             for address in (*c.direct.addresses, c.loopback.address):
@@ -493,8 +520,12 @@ class Network(_Frozen):
             for mlag_id, count in Counter(bd.mlag_id for bd in leaf.bonds if bd.mlag_id is not None).items():
                 if count > 1:
                     errors.append(f"Leaf {leaf.name} uses mlag-id {mlag_id} on {count} bonds. Each bond needs its own.")
-            if leaf.mgmt.mtu is not None and leaf.mgmt.mtu > leaf.peer_link.mtu:
-                errors.append(f"Leaf {leaf.name}'s {leaf.mgmt.name} has MTU {leaf.mgmt.mtu}, larger than its bonds'.")
+            smallest = min(lag.mtu for lag in (leaf.peer_link, *leaf.bonds))
+            if leaf.mgmt.mtu is not None and leaf.mgmt.mtu > smallest:
+                errors.append(
+                    f"Leaf {leaf.name}'s {leaf.mgmt.name} has MTU {leaf.mgmt.mtu}, larger than its smallest bond's "
+                    f"{smallest}."
+                )
             for bd in leaf.bonds:
                 if bd.mlag_id is None:
                     errors.append(f"Leaf {leaf.name} bond {bd.name} has no mlag-id.")
@@ -523,8 +554,9 @@ class Network(_Frozen):
                     errors.append(f"Leaf {leaf.name} uses port {port} more than once.")
             for lag in (leaf.peer_link, *leaf.bonds):
                 for p in lag.members:
-                    if p.l2mtu < lag.mtu + 4:
-                        errors.append(f"Leaf {leaf.name} port {p.name} needs l2mtu of at least {lag.mtu + 4}.")
+                    mtu = max(p.mtu, lag.mtu)
+                    if p.l2mtu < mtu + 4:
+                        errors.append(f"Leaf {leaf.name} port {p.name} needs l2mtu of at least {mtu + 4}.")
         return errors
 
 

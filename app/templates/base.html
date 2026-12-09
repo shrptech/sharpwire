@@ -9,6 +9,7 @@
 <body>
 <header>
   <span class="brand">sharpwire</span>
+  {% if person %}
   <nav>
     <a href="/">Targets</a>
     <a href="/plans">Plans</a>
@@ -17,6 +18,7 @@
   </nav>
   <span class="muted">{{ person.name }}</span>
   <form method="post" action="/logout"><input type="hidden" name="csrf_token" value="{{ person.csrf_token }}"><button class="link">Log out</button></form>
+  {% endif %}
 </header>
 <main>
 {% if error %}<div class="box bad">{{ error }}</div>{% endif %}

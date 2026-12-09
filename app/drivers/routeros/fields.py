@@ -5,7 +5,10 @@ missing field as its default. A field sharpwire manages but doesn't render for a
 a value set by hand, or one sharpwire stopped rendering, shows as drift. Fields not listed here are never compared.
 A port's comment is always rendered (its far end, its NetBox description, or empty), so a stale one is cleared.
 
-These defaults are RouterOS facts, used only to compare. They never reach a device, so they aren't intent rules.
+These defaults are RouterOS facts, not intent. They're used to compare, and one is written to a device in one case:
+a managed field that goes back to having no value (sharpwire stopped rendering it, or a rollback puts back a row that
+had none) is written with its default, since `unset` isn't accepted for these fields (`reset_value`). That is the
+rule "Fields put back" in docs/02-intent-model.md, which lists them.
 None means "unset": the field is absent when it has no value.
 
 What a CHR on 7.25.1 showed (tests/fixtures/routeros/):
@@ -19,6 +22,10 @@ What a CHR on 7.25.1 showed (tests/fixtures/routeros/):
 On 7.25 there is no `/interface/bridge/mlag`: MLAG is `mlag-peer-port` and its siblings on the bridge (a CRS317 on
 7.25.2, read over REST). A bridge without MLAG reports `mlag-peer-port` as `none`, which can be written back, and
 the peer port may be set before it's a bridge port (a CHR on 7.25.1).
+
+A bond without an `mlag-id` is read as unset whether the device leaves the field out, shows it empty or shows `none`
+(any whole-number field reading `none` is unset). Which of those a CRS317 shows hasn't been captured, and neither
+has whether it takes `unset mlag-id`: confirm both on the hardware before leaf apply.
 """
 
 from collections.abc import Mapping
@@ -158,6 +165,7 @@ FIELDS: Mapping[str, Mapping[str, Field]] = {
     },
 }
 
+# REST reads booleans back as true/false; writes and RouterOS script take yes/no.
 _BOOLS = {"yes": "yes", "true": "yes", "no": "no", "false": "no"}
 _UNITS = {"w": 604_800_000_000, "d": 86_400_000_000, "h": 3_600_000_000, "m": 60_000_000, "s": 1_000_000}
 _UNITS |= {"ms": 1_000, "us": 1}
@@ -185,6 +193,44 @@ def _duration_us(value: str) -> int:
     return total
 
 
+NOT_STORED = "(not stored)"
+
+
+def redacted(row: Mapping[str, str]) -> dict[str, str]:
+    """A row as read in full, fit to keep in a run's record: a password or key is replaced by a note that it had
+    one. By name, for any menu: `password`, `tcp-md5-key`, `private-key`, `secret`, `passphrase`."""
+    secret = ("password", "secret", "passphrase")
+    return {
+        k: NOT_STORED if v and (k.endswith("key") or any(word in k for word in secret)) else v for k, v in row.items()
+    }
+
+
+def is_true(value: str | None) -> bool:
+    """A RouterOS boolean that is on, however it's written. Missing is off."""
+    return _BOOLS.get(value or "") == "yes"
+
+
+def names(value: str | None) -> set[str]:
+    """The members of a comma-separated list, as RouterOS writes ports, bonds and VLAN IDs."""
+    return {v.strip() for v in (value or "").split(",") if v.strip()}
+
+
+def reset_value(path: str, name: str) -> str | None:
+    """What to write so a field has no value of sharpwire's any more: its RouterOS default, or an empty comment.
+    None when the field has neither and must be unset."""
+    spec = FIELDS.get(path, {}).get(name)
+    if spec is not None and spec.default is not None:
+        return spec.default
+    return "" if name == "comment" else None
+
+
+def at_default(path: str, name: str, row: Mapping[str, str]) -> bool:
+    """Whether a live row's field is unset or at its RouterOS default."""
+    spec = FIELDS[path][name]
+    value = row.get(name)
+    return value in (None, "") or normalise(spec, value) == normalise(spec, spec.default)
+
+
 def normalise(field: Field, value: str | None) -> str | None:
     """A value in a form two equal values share. Anything unparseable compares as written, so it shows as drift."""
     if value is None:
@@ -197,10 +243,11 @@ def normalise(field: Field, value: str | None) -> str | None:
             case "bool":
                 return _BOOLS.get(value, value)
             case "int":
-                return str(int(value))
+                # `none` is how RouterOS shows some unset numbers (see the module docstring on mlag-id).
+                return None if value == "none" else str(int(value))
             case "list":
                 # An empty list reads back as "": the same as unset.
-                return ",".join(sorted({v.strip() for v in value.split(",") if v.strip()})) or None
+                return ",".join(sorted(names(value))) or None
             case "ip":
                 return str(ip_interface(value) if "/" in value else ip_address(value))
             case "duration":

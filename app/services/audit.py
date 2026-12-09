@@ -13,13 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.audit import AuditLog
 from app.models.plan import Plan
 
-# Long enough for any real browser or CLI string; the header is client-supplied and otherwise unbounded.
-USER_AGENT_MAX_LENGTH = 512
-
 
 @dataclass(frozen=True)
 class Client:
-    """Who asked: the person's name, and the request's address, user agent and login session."""
+    """Who asked: the person's name, and the request's address, user agent (already cut to length) and login
+    session."""
 
     actor: str
     subject: str | None = None
@@ -55,7 +53,7 @@ async def record(
         resource_id=resource_id,
         metadata_=metadata or {},
         ip_address=client.ip_address,
-        user_agent=(client.user_agent or "")[:USER_AGENT_MAX_LENGTH] or None,
+        user_agent=client.user_agent,
         session_id=client.session_id,
     )
     session.add(entry)

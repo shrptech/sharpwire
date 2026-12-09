@@ -6,11 +6,12 @@ entries that arm it, then marks itself as fired in its own comment: whether a ro
 marker, never from `run-count`, which resets at boot (spikes/routeros/FINDINGS.md, Q3).
 
 Rows are found by their natural keys, never `.id`. Every value is quoted, so nothing in it is read as script.
+`quote` is the one place a value becomes a RouterOS string literal; resources.to_rsc uses it too.
 """
 
 from collections.abc import Sequence
 
-from app.drivers.routeros.fields import FIELDS
+from app.drivers.routeros.fields import FIELDS, normalise, reset_value
 from app.schemas.plan import Op
 
 PREFIX = "sharpwire-rb-"
@@ -26,41 +27,49 @@ def scheduler_names(run: str) -> tuple[str, str]:
     return f"{PREFIX}{run}-at", f"{PREFIX}{run}-boot"
 
 
-def quote(value: str) -> str:
-    """A RouterOS string literal: backslash, double quote and `$` escaped, and nothing left unquoted."""
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("\n", "\\n")
-    return f'"{escaped}"'
+_ESCAPES = {"\\": "\\\\", '"': '\\"', "$": "\\$", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+_BARE = frozenset("-_.:/,=")
+
+
+def _escape(char: str) -> str:
+    if char in _ESCAPES:
+        return _ESCAPES[char]
+    return f"\\{ord(char):02X}" if ord(char) < 0x20 or ord(char) == 0x7F else char
+
+
+def quote(value: str, *, bare: bool = False) -> str:
+    r"""A RouterOS string literal: backslash, double quote and `$` escaped, and no control character left raw (a
+    line break would end the command). `\n`, `\r` and `\t` are RouterOS's own escapes; any other control character
+    is written as a backslash and its two capital hex digits, as RouterOS's scripting manual gives it (not tried on
+    a device).
+
+    With `bare`, a value of plain ASCII letters, digits and `-_.:/,=` is left unquoted, for a script people read.
+    """
+    if bare and value and all((c.isascii() and c.isalnum()) or c in _BARE for c in value):
+        return value
+    return f'"{"".join(_escape(c) for c in value)}"'
 
 
 def _find(key: dict[str, str]) -> str:
     return "[find " + " ".join(f"{k}={quote(v)}" for k, v in key.items()) + "]"
 
 
-# REST reads booleans back as true/false, but RouterOS script takes only yes/no ("invalid value of disabled, must
-# be either yes or no", a CHR on 7.25.1): inverse ops carry values as read, so they're translated here.
-_SCRIPT_BOOL = {"true": "yes", "false": "no", "yes": "yes", "no": "no"}
-
-
 def _value(path: str, name: str, value: str) -> str:
+    """REST reads booleans back as true/false, but RouterOS script takes only yes/no ("invalid value of disabled,
+    must be either yes or no", a CHR on 7.25.1): inverse ops carry values as read, so they're translated here."""
     spec = FIELDS.get(path, {}).get(name)
     if spec is not None and spec.kind == "bool":
-        return _SCRIPT_BOOL.get(value.lower(), value)
+        return normalise(spec, value) or value
     return value
 
 
 def _assign(path: str, fields: dict[str, str | None]) -> str:
-    """`k="v"` for each field, and `!k` to unset a field that has no value to go back to."""
+    """`k="v"` for each field. One with no value goes back to its default (fields.reset_value), or is unset with
+    `!k` when it has none."""
     parts = []
     for k, v in fields.items():
-        if v is None:
-            default = FIELDS[path][k].default if k in FIELDS.get(path, {}) else None
-            parts.append(
-                f"{k}={quote(_value(path, k, default))}"
-                if default is not None
-                else ('comment=""' if k == "comment" else f"!{k}")
-            )
-        else:
-            parts.append(f"{k}={quote(_value(path, k, v))}")
+        value = v if v is not None else reset_value(path, k)
+        parts.append(f"!{k}" if value is None else f"{k}={quote(_value(path, k, value))}")
     return " ".join(parts)
 
 

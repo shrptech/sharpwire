@@ -18,6 +18,7 @@ class RunResponse(BaseModel):
     log: list[str]
     baseline: dict[str, str]
     health: dict[str, str]
+    health_seconds: int | None
     removed_rows: dict[str, Any]
     requested_by: str | None
     created_at: datetime

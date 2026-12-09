@@ -1,6 +1,7 @@
 """The apply engine against an in-memory device (tests/drivers/routeros_fake.py). The CHR lab runs it for real."""
 
 from datetime import timedelta
+from ipaddress import ip_interface
 
 import pytest
 
@@ -8,7 +9,8 @@ from app.drivers.routeros import diff as routeros_diff
 from app.drivers.routeros.apply import Apply, core_health, regressions, write
 from app.drivers.routeros.plan import CORE_MENUS, fingerprint, plan_core
 from app.drivers.routeros.render import render_core
-from app.drivers.routeros.script import FIRED, command, rollback_script, scheduler_names, script_name
+from app.drivers.routeros.resources import item, to_rsc
+from app.drivers.routeros.script import FIRED, command, quote, rollback_script, scheduler_names, script_name
 from app.schemas.plan import Op
 from tests.drivers.routeros_device import device_view, row
 from tests.drivers.routeros_fake import FakeDevice
@@ -91,7 +93,8 @@ async def test_a_failed_op_rolls_back_what_was_applied() -> None:
     assert result.status == "rolled_back"
     assert "op 2" in result.detail and "failed" in result.detail
     assert fingerprint(device.state, CORE_MENUS) == before
-    assert armed(device) == []
+    # Nothing of the run stays on the device: no entry, and the fired script is taken away.
+    assert armed(device) == [] and device.state["system/script"] == []
 
 
 async def test_a_health_regression_rolls_back() -> None:
@@ -170,15 +173,17 @@ def test_regressions() -> None:
         "interface/vlan v": "down",
         "interface/vlan w": "ok",
     }
-    assert regressions(before, {**before, "vrrp x": "backup", "bgp b": "up 130"}, 30, set()) == []
-    assert regressions(before, {**before, "bgp b": "up 10"}, 30, set()) == ["bgp b restarted"]
-    assert regressions(before, {**before, "vrrp x": "down", "ping a": "no reply", "bgp b": "up 130"}, 30, set()) == [
+    assert regressions(before, {**before, "vrrp x": "backup", "bgp b": "up 130"}, 30) == []
+    assert regressions(before, {**before, "bgp b": "up 10"}, 30) == ["bgp b restarted"]
+    assert regressions(before, {**before, "vrrp x": "down", "ping a": "no reply", "bgp b": "up 130"}, 30) == [
         "ping a is no reply",
         "vrrp x is down",
     ]
-    # A row the plan removes, and one that was already down, don't count.
-    after = {**before, "interface/vlan w": "missing", "bgp b": "up 130"}
-    assert regressions(before, after, 30, {"interface/vlan w"}) == []
+    # One that was already down doesn't count; one that went missing does. (A row the plan removes is never
+    # checked: the checks come from the render the plan leads to.)
+    after = {**before, "interface/vlan v": "missing", "bgp b": "up 130"}
+    assert regressions(before, after, 30) == []
+    assert regressions(before, {**after, "interface/vlan w": "missing"}, 30) == ["interface/vlan w is missing"]
 
 
 def test_core_health_checks_the_core_links_and_the_gateways() -> None:
@@ -364,8 +369,8 @@ async def test_a_device_that_cant_be_reached_rolls_itself_back_and_is_checked_af
 
 def test_an_uptime_that_cant_be_read_is_up_not_restarted() -> None:
     before = {"bgp a": "up 3600"}
-    assert regressions(before, {"bgp a": "up"}, 30, set()) == []
-    assert regressions({"bgp a": "up"}, {"bgp a": "down"}, 30, set()) == ["bgp a is down"]
+    assert regressions(before, {"bgp a": "up"}, 30) == []
+    assert regressions({"bgp a": "up"}, {"bgp a": "down"}, 30) == ["bgp a is down"]
 
 
 def test_booleans_read_from_rest_are_written_as_yes_and_no_in_the_script() -> None:
@@ -379,3 +384,199 @@ def test_booleans_read_from_rest_are_written_as_yes_and_no_in_the_script() -> No
     assert command(op) == '/interface vrrp add name="vrrp200-v4" preemption-mode="no" disabled="yes"'
     reset = Op(action="set", path="interface/vlan", key={"name": "vlan10"}, fields={"disabled": None})
     assert command(reset) == '/interface vlan set [find name="vlan10"] disabled="no"'
+
+
+# --- What the full review found --------------------------------------------------------------------------------
+
+
+async def test_slow_writes_stop_before_the_timer_and_roll_back() -> None:
+    # The first op takes 250 s: the second would be written past the deadline, 60 s inside T+N.
+    device, run = setup()
+    before = fingerprint(device.state, CORE_MENUS)
+    original = device.set
+
+    async def slow_set(path: str, key: dict, fields: dict) -> None:
+        await original(path, key, fields)
+        device.timer.t += 250
+        device.tick()
+
+    device.set = slow_set  # type: ignore[method-assign]
+    result = await run()
+    assert result.status == "rolled_back", result.log
+    assert "no time left before the rollback fires, with 1 of 2 ops written" in result.detail
+    assert not any(w.startswith("add ipv6/address") for w in device.writes)
+    assert fingerprint(device.state, CORE_MENUS) == before
+
+
+async def test_no_op_is_written_once_the_rollback_has_fired() -> None:
+    # The rollback fires while the first op is written (a clock step, say). An op written after it would stay, with
+    # nothing armed to take it away.
+    device, run = setup()
+    before = fingerprint(device.state, CORE_MENUS)
+    original = device.set
+
+    async def fires_meanwhile(path: str, key: dict, fields: dict) -> None:
+        await original(path, key, fields)
+        device.fire()
+
+    device.set = fires_meanwhile  # type: ignore[method-assign]
+    result = await run()
+    assert result.status == "rolled_back", result.log
+    assert "the rollback isn't pending any more, with 1 of 2 ops written" in result.detail
+    assert not any(w.startswith("add ipv6/address") for w in device.writes)
+    assert fingerprint(device.state, CORE_MENUS) == before and device.ran_rollback == 1
+
+
+def fail_reads_after_disarm(device: FakeDevice, times: int) -> None:
+    from app.drivers.routeros.client import RouterOSError
+
+    original = device.read
+    left = times
+
+    async def read(menus: object) -> object:
+        nonlocal left
+        disarmed = any(w.startswith("remove system/scheduler") for w in device.writes)
+        if disarmed and left:
+            left -= 1
+            raise RouterOSError("didn't answer (ReadTimeout)")
+        return await original(menus)  # type: ignore[arg-type]
+
+    device.read = read  # type: ignore[assignment,method-assign]
+
+
+async def test_a_read_that_fails_once_after_disarming_is_tried_again() -> None:
+    device, run = setup()
+    fail_reads_after_disarm(device, 1)
+    result = await run()
+    assert result.status == "kept", result.log
+    assert in_sync(device) and device.ran_rollback == 0
+
+
+async def test_a_device_unreadable_after_disarming_is_never_rolled_back() -> None:
+    device, run = setup()
+    fail_reads_after_disarm(device, 99)
+    result = await run()
+    assert result.status == "rollback_failed", result.log
+    assert "rollback disarmed, but the device couldn't be read afterwards" in result.detail
+    assert "Nothing is armed and nothing was rolled back" in result.detail
+    # The healthy change stays, and nobody waited for a timer that's gone.
+    assert device.ran_rollback == 0 and in_sync(device) and armed(device) == []
+    assert device.timer.t < run.rollback_after.total_seconds()
+
+
+async def test_a_row_is_written_by_the_key_the_device_spells() -> None:
+    # The device spells an address its own way. The plan matches the row all the same, and the write must find it:
+    # a write names its row by exact match.
+    live = device_view(DESIRED)
+    gateway = next(r for r in live["ipv6/address"] if r["interface"] == "vrrp200-v6")
+    spelled = ip_interface(gateway["address"]).exploded.upper()
+    assert spelled != gateway["address"]
+    gateway["address"], gateway["disabled"] = spelled, "true"
+    device, run = setup(live)
+    assert [(op.action, op.key) for op in run.ops] == [("set", {"address": spelled, "interface": "vrrp200-v6"})]
+    result = await run()
+    assert result.status == "kept", result.log
+    assert in_sync(device)
+
+
+async def test_a_device_back_after_t_plus_n_whose_rollback_hasnt_fired_says_so() -> None:
+    from app.drivers.routeros.client import RouterOSError
+
+    device, run = setup()
+    reachable = True
+    original_execute, original_rows = device.execute, device.rows
+
+    async def execute(script: str) -> str:
+        if not reachable:
+            raise RouterOSError("didn't answer (ConnectTimeout)")
+        return await original_execute(script)
+
+    async def rows(path: str, key: dict | None = None, fields: tuple[str, ...] = ()) -> list:
+        if not reachable and device.timer.t < 300:
+            raise RouterOSError("didn't answer (ConnectTimeout)")
+        return await original_rows(path, key, fields)
+
+    async def cut_and_never_fire(seconds: float) -> None:
+        nonlocal reachable
+        reachable = False
+        device.timer.t += seconds  # no tick: the device's own timer doesn't fire
+
+    device.execute = execute  # type: ignore[method-assign]
+    device.rows = rows  # type: ignore[method-assign]
+    run.clock.sleep = cut_and_never_fire
+    result = await run()
+    assert result.status == "rollback_failed", result.log
+    assert "It answers again after T+N (12:05:00 device time), but its own rollback hasn't fired" in result.detail
+    assert "couldn't be reached to roll back, or to check" not in result.detail
+
+
+async def test_a_failure_before_the_timer_is_armed_names_no_time_and_waits_for_none() -> None:
+    from app.drivers.routeros.client import RouterOSError
+
+    device, run = setup()
+
+    async def add(path: str, fields: dict) -> dict:
+        raise RuntimeError("the session broke")
+
+    async def rows(path: str, key: dict | None = None, fields: tuple[str, ...] = ()) -> list:
+        if path == "system/script":
+            raise RouterOSError("didn't answer (ConnectTimeout)")
+        return await original_rows(path, key, fields)
+
+    original_rows = device.rows
+    device.add = add  # type: ignore[method-assign]
+    device.rows = rows  # type: ignore[method-assign]
+    result = await run()
+    assert result.status == "rollback_failed", result.log
+    assert "No rollback timer was armed yet" in result.detail and "00:00:00" not in result.detail
+    assert device.timer.t == 0
+
+
+def test_no_control_character_reaches_a_script_raw() -> None:
+    assert quote('a\tb\rc\nd\x01\x7f "$\\') == '"a\\tb\\rc\\nd\\01\\7F \\"\\$\\\\"'
+    # A comment read back from a device goes into the rollback script: a line break in it must not end the command.
+    op = Op(
+        action="set",
+        path="interface/vlan",
+        key={"name": "vlan200"},
+        fields={"comment": "x\r\n/system reset-configuration"},
+    )
+    assert command(op) == '/interface vlan set [find name="vlan200"] comment="x\\r\\n/system reset-configuration"'
+    # The script people read is quoted by the same function, bare where that's safe.
+    rsc = to_rsc([item("interface/vlan", ("name", "vlan200"), ("interface", "a\tb"), text="x")])
+    assert rsc == '/interface vlan\nadd name=vlan200 interface="a\\tb" comment="x [sharpwire]"\n'
+
+
+async def test_a_removed_rows_password_isnt_kept_in_the_runs_record() -> None:
+    # A gateway of sharpwire's that NetBox no longer has, with a VRRP password set by hand.
+    live = device_view(DESIRED)
+    live["interface/vrrp"].append(
+        {
+            ".id": "*V9",
+            "name": "vrrp300-v4",
+            "interface": "vlan200",
+            "vrid": "9",
+            "comment": "sharpwire",
+            "authentication": "simple",
+            "password": "hunter2",
+            "on-master": "",
+        }
+    )
+    device, run = setup(live)
+
+    result = await run()
+
+    assert result.status == "kept", result.log
+    (removed,) = result.removed_rows["interface/vrrp"]
+    # What a person needs to put the row back is there, with a note that it had a password: not the password.
+    assert removed["name"] == "vrrp300-v4" and removed["authentication"] == "simple" and removed["on-master"] == ""
+    assert removed["password"] == "(not stored)"
+    assert "hunter2" not in str(result.removed_rows)
+
+
+def test_core_health_pings_every_gateway_on_the_mgmt_vlan() -> None:
+    from tests.drivers.test_routeros_diff import with_ipv4_mgmt_gateway
+
+    network = with_ipv4_mgmt_gateway()
+    spec = core_health(network, network.cores[0])
+    assert spec.pings[-2:] == ("2001:db8:100::1", "10.0.10.1")

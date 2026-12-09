@@ -66,8 +66,8 @@ COMMAND_TIMEOUT_SECONDS = 120
 RELOAD_TIMEOUT_SECONDS = 900
 # The transient restore unit retries until it succeeds, so a failed restore isn't single-shot.
 RESTORE_RETRY_SECONDS = 30
-# Once every file is back, failed reloads are retried this many times in all, then the restore stops and is recorded
-# as incomplete: a reload that can never succeed mustn't run (and restart FRR) every 30 s forever.
+# Each reload is tried this many times, counted from when its own files are back. Then the restore stops and is
+# recorded as incomplete: a reload that can never succeed mustn't run (and restart FRR) every 30 s forever.
 RELOAD_ATTEMPTS = 5
 # Managed files are small. Anything bigger isn't read: the frr user can write /etc/frr.
 MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -227,10 +227,14 @@ def write_atomic(path: Path, data: bytes, *, mode: int, uid: int, gid: int) -> N
     """Replace `path` so a crash leaves either the old file or the new one, never a torn one."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.sharpwire-tmp")
-    # Whatever is at the temp name, a planted symlink included, goes first; O_EXCL|O_NOFOLLOW then
-    # fails rather than write through anything that appears in between.
+    # Whatever is at the temp name goes first: the name is the helper's own, so nothing else's is lost. A planted
+    # symlink is unlinked, never followed, and a planted directory is removed without following links inside it.
+    # O_EXCL|O_NOFOLLOW then fails rather than write through anything that appears in between.
     with contextlib.suppress(FileNotFoundError):
-        tmp.unlink()
+        if stat.S_ISDIR(tmp.lstat().st_mode):
+            shutil.rmtree(tmp)
+        else:
+            tmp.unlink()
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         try:
@@ -342,20 +346,28 @@ def unit_active(node: Node, unit: str) -> bool:
     return result.rc == 0 and result.stdout.strip() in ("active", "activating", "reloading")
 
 
-def failure_record(node: Node, run_id: str) -> dict[str, Any] | None:
+def retrying(node: Node, run_id: str) -> bool:
+    """Whether the run's timer is still to fire, or its restore unit is running or waiting to retry."""
+    return unit_active(node, f"{timer_unit(run_id)}.timer") or unit_active(node, f"{timer_unit(run_id)}.service")
+
+
+def _record(path: Path) -> dict[str, Any] | None:
+    """A record file, or None when there is none. A damaged one still counts: it says the restore ran."""
     try:
-        record: dict[str, Any] = json.loads((node.run_dir(run_id) / "restore-failed.json").read_text(encoding="utf-8"))
+        record = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    return record
+    except (OSError, ValueError):
+        return {"unreadable": True}
+    return record if isinstance(record, dict) else {"unreadable": True}
+
+
+def failure_record(node: Node, run_id: str) -> dict[str, Any] | None:
+    return _record(node.run_dir(run_id) / "restore-failed.json")
 
 
 def restore_record(node: Node, run_id: str) -> dict[str, Any] | None:
-    try:
-        record: dict[str, Any] = json.loads((node.run_dir(run_id) / "restored.json").read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    return record
+    return _record(node.run_dir(run_id) / "restored.json")
 
 
 def load_snapshot(node: Node, run_id: str) -> dict[str, Any]:
@@ -399,6 +411,48 @@ def prune_snapshots(node: Node, keep: set[str]) -> None:
         node.log(f"pruned snapshot {old.name}")
 
 
+def _copy_snapshot(node: Node, run_id: str) -> list[dict[str, Any]]:
+    run_dir = node.run_dir(run_id)
+    files: list[dict[str, Any]] = []
+    for name in SNAPSHOT_FILES:
+        try:
+            found = read_regular(node.path(name))
+        except TooLarge:
+            raise HelperError(
+                f"{name} is larger than {MAX_FILE_BYTES // (1024 * 1024)} MiB. Fix it by hand before applying.",
+                "too_large",
+            ) from None
+        except NotARegularFile:
+            raise HelperError(
+                f"{name} is a symlink or not a regular file. Fix it by hand before applying.", "not_a_file"
+            ) from None
+        if found is None:
+            files.append({"path": name, "present": False})
+            continue
+        data, st = found
+        write_own(run_dir / "files" / name.lstrip("/"), data)
+        files.append(
+            {
+                "path": name,
+                "present": True,
+                "size": len(data),
+                "mode": stat.S_IMODE(st.st_mode),
+                "uid": st.st_uid,
+                "gid": st.st_gid,
+            }
+        )
+    manifest = {"run": run_id, "taken_at": node.now().isoformat(), "helper_version": VERSION, "files": files}
+    # Every copy and directory reaches the disk before the manifest that vouches for them. Each copy was synced as
+    # it was written; the directories made on the way are synced here. Never a global sync(): that waits on every
+    # filesystem, a hung NFS or Ceph mount included.
+    for directory, _dirs, _files in os.walk(run_dir):
+        fsync_dir(Path(directory))
+    write_own(run_dir / "manifest.json", json.dumps(manifest, indent=2).encode())
+    fsync_dir(run_dir.parent)
+    fsync_dir(node.state)
+    return files
+
+
 def cmd_snapshot(node: Node, run_id: str) -> dict[str, Any]:
     """Copy the snapshot files, with owner and mode, to /var/lib/sharpwire/rollback/<run>/."""
     check_run_id(run_id)
@@ -410,41 +464,12 @@ def cmd_snapshot(node: Node, run_id: str) -> dict[str, Any]:
             raise HelperError(f"Run {run_id} already has a snapshot. Use a new run ID.", "snapshot_exists")
         node.state.mkdir(mode=0o700, parents=True, exist_ok=True)
         run_dir.mkdir(mode=0o700, parents=True)
-        files: list[dict[str, Any]] = []
-        for name in SNAPSHOT_FILES:
-            try:
-                found = read_regular(node.path(name))
-            except TooLarge:
-                shutil.rmtree(run_dir)
-                raise HelperError(
-                    f"{name} is larger than {MAX_FILE_BYTES // (1024 * 1024)} MiB. Fix it by hand before applying.",
-                    "too_large",
-                ) from None
-            except NotARegularFile:
-                shutil.rmtree(run_dir)
-                raise HelperError(
-                    f"{name} is a symlink or not a regular file. Fix it by hand before applying.", "not_a_file"
-                ) from None
-            if found is None:
-                files.append({"path": name, "present": False})
-                continue
-            data, st = found
-            write_own(run_dir / "files" / name.lstrip("/"), data)
-            files.append(
-                {
-                    "path": name,
-                    "present": True,
-                    "size": len(data),
-                    "mode": stat.S_IMODE(st.st_mode),
-                    "uid": st.st_uid,
-                    "gid": st.st_gid,
-                }
-            )
-        manifest = {"run": run_id, "taken_at": node.now().isoformat(), "helper_version": VERSION, "files": files}
-        # Every copy and directory reaches the disk before the manifest that vouches for them.
-        os.sync()
-        write_own(run_dir / "manifest.json", json.dumps(manifest, indent=2).encode())
-        fsync_dir(run_dir.parent)
+        try:
+            files = _copy_snapshot(node, run_id)
+        except BaseException:
+            # A half-taken snapshot would make the run ID unusable.
+            shutil.rmtree(run_dir, ignore_errors=True)
+            raise
         prune_snapshots(node, keep={run_id})
     node.log(f"snapshot {run_id}: {', '.join(f['path'] for f in files if f['present'])}")
     return {"run": run_id, "files": files}
@@ -517,17 +542,24 @@ def cmd_disarm(node: Node, run_id: str) -> dict[str, Any]:
         armed = armed_run(node)
         if armed != run_id:
             if (record := restore_record(node, run_id)) is not None:
+                when = f"{record.get('trigger', '?')}, {record.get('at', '?')}"
+                fired = f"Run {run_id}'s rollback already fired ({when})."
+                if record.get("complete") is True:
+                    raise HelperError(f"{fired} The node is back on its snapshot.", "rollback_fired")
                 raise HelperError(
-                    f"Run {run_id}'s rollback already fired ({record['trigger']}, {record['at']}). "
-                    "The node is back on its snapshot.",
+                    f"{fired} Its files are back, but the reload didn't finish "
+                    f"({record.get('reason', 'its record is unreadable')}). Check the node, or reboot it.",
                     "rollback_fired",
                 )
             raise HelperError(f"Run {run_id} isn't armed.", "not_armed")
-        if (failed := failure_record(node, run_id)) is not None:
-            # The rollback fired and is still retrying: the node is partly on its snapshot. It stays armed.
+        failed = failure_record(node, run_id)
+        # A restore that never started (a damaged snapshot) changed nothing, so there's nothing to wait for.
+        if failed is not None and (failed.get("unreadable") or failed.get("files") or failed.get("errors")):
+            # The rollback fired and hasn't finished: the node is partly on its snapshot. It stays armed.
             raise HelperError(
-                f"Run {run_id}'s rollback fired at {failed['at']} but hasn't finished ({failed['reason']}). "
-                "It stays armed and keeps retrying.",
+                f"Run {run_id}'s rollback fired at {failed.get('at', '?')} but hasn't finished "
+                f"({failed.get('reason', 'its record is unreadable')}). It stays armed"
+                + _retry_note(run_id, retried=retrying(node, run_id)),
                 "rollback_incomplete",
             )
         remove_durably(node.marker)
@@ -566,16 +598,20 @@ def step(node: Node, argv: Sequence[str], *, timeout: int = COMMAND_TIMEOUT_SECO
     return result.rc
 
 
-def _reload(node: Node, trigger: str) -> dict[str, int]:
-    """Bring the running state in line with the restored files, the way PVE does. At boot only sysctl: the services
-    that follow start from the files."""
+def _reload_network(node: Node) -> dict[str, int]:
+    return {"ifreload": step(node, (IFRELOAD, "-a"), timeout=RELOAD_TIMEOUT_SECONDS)}
+
+
+def _reload_sysctl(node: Node) -> dict[str, int]:
+    # --system, not just the managed file: every sysctl.d file in order, so a later file that overrides a managed
+    # key still wins, as at boot. -e because systemd-sysctl, which applies these files at boot, skips a key this
+    # kernel doesn't have (a module not loaded, say); without it one such key in any file would fail every restore.
+    # PVE's own reload doesn't run sysctl at all.
+    return {"sysctl": step(node, (SYSCTL, "-e", "--quiet", "--system"))}
+
+
+def _reload_frr(node: Node) -> dict[str, int]:
     steps: dict[str, int] = {}
-    if trigger == "boot":
-        # systemd-sysctl.service already applied the broken file before this ran.
-        steps["systemd_sysctl"] = step(node, (SYSTEMD_SYSCTL,))
-        return steps
-    steps["ifreload"] = step(node, (IFRELOAD, "-a"), timeout=RELOAD_TIMEOUT_SECONDS)
-    steps["sysctl"] = step(node, (SYSCTL, "--quiet", "--system"))
     if unit_active(node, "frr.service"):
         # PVE's own per-node step: reload, falling back to a restart.
         steps["frr_reload"] = step(node, (FRR_RELOAD, "--reload", GENERATED_FRR_CONF), timeout=RELOAD_TIMEOUT_SECONDS)
@@ -588,8 +624,77 @@ def _reload(node: Node, trigger: str) -> dict[str, int]:
     return steps
 
 
+SYSCTL_FILE = "/etc/sysctl.d/90-sdn.conf"
+# The reloads that bring the running state in line with the restored files, the way PVE does, in its order. Each
+# needs only its own files back, so one file that can't be restored (anything in /etc/frr, which the frr user can
+# write) doesn't keep a restored interfaces file from being reloaded.
+RELOADS: dict[str, tuple[frozenset[str], Callable[[Node], dict[str, int]]]] = {
+    "ifreload": (frozenset({"/etc/network/interfaces", INTERFACES_NEW}), _reload_network),
+    "sysctl": (frozenset({SYSCTL_FILE}), _reload_sysctl),
+    "frr": (frozenset({"/etc/frr/frr.conf.local", GENERATED_FRR_CONF}), _reload_frr),
+}
+
+
+def failed_steps(steps: dict[str, int]) -> list[str]:
+    # A failed frr-reload that PVE's fallback restart made good isn't a failure.
+    return [
+        name for name, rc in steps.items() if rc != 0 and not (name == "frr_reload" and steps.get("frr_restart") == 0)
+    ]
+
+
+def _reload_state(node: Node, run_id: str) -> dict[str, dict[str, Any]]:
+    """How often each reload has been tried and whether it has worked, kept across the restore's attempts."""
+    try:
+        saved = json.loads((node.run_dir(run_id) / "reloads.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    state: dict[str, dict[str, Any]] = {}
+    for name in RELOADS:
+        entry = saved.get(name) if isinstance(saved, dict) else None
+        if isinstance(entry, dict) and type(entry.get("attempts")) is int and type(entry.get("done")) is bool:
+            state[name] = {"attempts": entry["attempts"], "done": entry["done"]}
+        else:
+            state[name] = {"attempts": 0, "done": False}
+    return state
+
+
+def _save_reload_state(node: Node, run_id: str, state: dict[str, dict[str, Any]]) -> bool:
+    try:
+        write_own(node.run_dir(run_id) / "reloads.json", json.dumps(state, indent=2).encode())
+    except OSError:
+        return False
+    return True
+
+
+def _reload(node: Node, run_id: str, errors: dict[str, str]) -> tuple[dict[str, int], dict[str, dict[str, Any]]]:
+    """Run every reload that's still owed, has its files back and has attempts left."""
+    state = _reload_state(node, run_id)
+    steps: dict[str, int] = {}
+    for name, (needs, reload) in RELOADS.items():
+        entry = state[name]
+        if entry["done"] or entry["attempts"] >= RELOAD_ATTEMPTS or needs & errors.keys():
+            continue
+        entry["attempts"] += 1
+        # Counted before it runs, so an attempt that kills the helper counts too.
+        if not _save_reload_state(node, run_id, state):
+            # An attempt that can't be counted is the last one, or the reload would be retried for ever.
+            node.log(f"restore {run_id}: couldn't count the {name} attempt, so it's the last")
+            entry["attempts"] = RELOAD_ATTEMPTS
+        ran = reload(node)
+        steps |= ran
+        entry["done"] = not failed_steps(ran)
+    _save_reload_state(node, run_id, state)
+    return steps, state
+
+
+def _retry_note(run_id: str, *, retried: bool) -> str:
+    if retried:
+        return f" and its timer's unit retries it every {RESTORE_RETRY_SECONDS} s."
+    return f", but nothing retries it before the next boot. Fix the cause, then run `sharpwire-node restore {run_id}`."
+
+
 def _attempt(node: Node, run_id: str) -> int:
-    """Count this restore attempt durably, and return its number."""
+    """Count this restore attempt, and return its number. Only for the records: nothing is decided from it."""
     path = node.run_dir(run_id) / "attempts"
     try:
         previous = int(path.read_text(encoding="ascii"))
@@ -603,11 +708,15 @@ def _attempt(node: Node, run_id: str) -> int:
 def cmd_restore(node: Node, run_id: str, trigger: str) -> dict[str, Any]:
     """Put an armed run's snapshot back, then reload.
 
-    The marker stays until the restore is done, so a failure is retried (the timer unit every 30 s, and the next
-    boot), and `disarm` refuses meanwhile:
-    - a file that couldn't be written fails the attempt, without reloading anything; files are retried for good;
-    - with every file back, failed reloads are retried RELOAD_ATTEMPTS times in all. Then the restore stops, recorded
-      as incomplete, and the marker goes: what's left is the controller's alert and a reboot.
+    The marker stays until the restore is done, and `disarm` refuses meanwhile. A failed attempt is retried by the
+    timer's unit every 30 s while that unit exists. It doesn't survive a reboot: after a failed boot restore nothing
+    retries before the next boot, and the error says to run `restore`.
+    - A file that couldn't be written fails the attempt. Files are retried for good.
+    - Each reload runs once its own files are back, and is tried RELOAD_ATTEMPTS times. With every file back and a
+      reload out of attempts, the restore stops, recorded as incomplete, and the marker goes: what's left is the
+      controller's alert and a reboot.
+    - At boot the only step is systemd-sysctl, and the services that follow start from the files. It runs once: if
+      it fails, the restore is recorded as incomplete at once.
     """
     check_run_id(run_id)
     # The timer and boot restores wait however long it takes: giving up would strand the node.
@@ -621,8 +730,24 @@ def cmd_restore(node: Node, run_id: str, trigger: str) -> dict[str, Any]:
                 raise HelperError(f"Run {run_id} was already restored.", "rollback_fired")
             raise HelperError(f"Run {run_id} isn't armed.", "not_armed")
 
-        manifest = load_snapshot(node, run_id)
-        attempt = _attempt(node, run_id)
+        record: dict[str, Any] = {"run": run_id, "trigger": trigger, "at": node.now().isoformat()}
+        try:
+            manifest = load_snapshot(node, run_id)
+        except HelperError as exc:
+            if exc.error_code == "snapshot_damaged" and node.run_dir(run_id).is_dir():
+                # Nothing can be restored. Say so where `status` shows it, keeping what an earlier attempt put back.
+                earlier = failure_record(node, run_id) or {}
+                record |= {
+                    "files": earlier.get("files", []),
+                    "errors": earlier.get("errors", {}),
+                    "steps": {},
+                    "complete": False,
+                    "reason": exc.detail,
+                }
+                with contextlib.suppress(OSError):
+                    write_own(node.run_dir(run_id) / "restore-failed.json", json.dumps(record, indent=2).encode())
+            raise
+        attempt = record["attempt"] = _attempt(node, run_id)
         node.log(f"restore {run_id} ({trigger}, attempt {attempt}): putting the snapshot back")
         files, errors = put_back(node, run_id, manifest)
         # A pending interfaces.new would be promoted over the restored file by the next PVE reload.
@@ -631,47 +756,50 @@ def cmd_restore(node: Node, run_id: str, trigger: str) -> dict[str, Any]:
                 files.append(INTERFACES_NEW)
         except OSError as exc:
             errors[INTERFACES_NEW] = f"{type(exc).__name__}: {exc}"
-        with contextlib.suppress(OSError):
-            os.sync()
         # ifupdown2 fails with "another instance is running" without it.
         with contextlib.suppress(OSError):
             node.path("/run/network").mkdir(parents=True, exist_ok=True)
 
-        # Reload only once every file is back: reloading half a snapshot every 30 s helps nothing.
-        steps = {} if errors else _reload(node, trigger)
-        # A failed frr-reload that PVE's fallback restart made good isn't a failure.
-        failed_steps = [
-            name
-            for name, rc in steps.items()
-            if rc != 0 and not (name == "frr_reload" and steps.get("frr_restart") == 0)
-        ]
-        record: dict[str, Any] = {
-            "run": run_id,
-            "trigger": trigger,
-            "at": node.now().isoformat(),
-            "attempt": attempt,
-            "files": files,
-            "errors": errors,
-            "steps": steps,
-        }
-        if errors or (failed_steps and attempt < RELOAD_ATTEMPTS):
-            reason = f"couldn't put back {', '.join(errors)}" if errors else f"{', '.join(failed_steps)} failed"
+        if trigger == "boot":
+            # systemd-sysctl.service already applied the broken file before this ran.
+            steps = {} if SYSCTL_FILE in errors else {"systemd_sysctl": step(node, (SYSTEMD_SYSCTL,))}
+            owed = failed_now = failed_steps(steps)
+            retry = False
+            gave_up = "failed at boot, where nothing retries it"
+        else:
+            steps, reloads = _reload(node, run_id, errors)
+            record["reloads"] = reloads
+            owed = [name for name, entry in reloads.items() if not entry["done"]]
+            failed_now = [name for name in owed if not RELOADS[name][0] & errors.keys()]
+            retry = any(reloads[name]["attempts"] < RELOAD_ATTEMPTS for name in owed)
+            gave_up = f"still failed after {RELOAD_ATTEMPTS} attempts"
+        record |= {"files": files, "errors": errors, "steps": steps}
+
+        if errors or retry:
+            reasons = [f"couldn't put back {', '.join(errors)}"] if errors else []
+            if failed_now:
+                reasons.append(f"{', '.join(failed_now)} failed")
+            reason = "; ".join(reasons)
             record |= {"complete": False, "reason": reason}
             with contextlib.suppress(OSError):
                 write_own(node.run_dir(run_id) / "restore-failed.json", json.dumps(record, indent=2).encode())
+            retried = trigger == "timer" or (trigger == "controller" and retrying(node, run_id))
             node.log(f"restore {run_id} ({trigger}) not finished, still armed: {reason}")
-            raise HelperError(f"Run {run_id}'s restore {reason}. It stays armed and is retried.", "restore_incomplete")
+            raise HelperError(
+                f"Run {run_id}'s restore {reason}. It stays armed" + _retry_note(run_id, retried=retried),
+                "restore_incomplete",
+            )
 
-        record["complete"] = not failed_steps
-        if failed_steps:
-            record["reason"] = f"{', '.join(failed_steps)} still failed after {attempt} attempts"
+        record["complete"] = not owed
+        if owed:
+            record["reason"] = f"{', '.join(owed)} {gave_up}"
         with contextlib.suppress(OSError):
             write_own(node.run_dir(run_id) / "restored.json", json.dumps(record, indent=2).encode())
         # Last, so a crash mid-restore restores again at boot.
         remove_durably(node.marker)
         # Only now: a timer left running would find nothing armed, but a failed restore must keep its retries.
         node.run((SYSTEMCTL, "stop", f"{timer_unit(run_id)}.timer"))
-    summary = f"{', '.join(files) or 'no changes'}; failed steps: {', '.join(failed_steps) or 'none'}"
+    summary = f"{', '.join(files) or 'no changes'}; failed: {', '.join(owed) or 'none'}"
     node.log(f"restored {run_id} ({trigger}): {summary}")
     return {"restored": True, **record}
 
@@ -711,7 +839,7 @@ def cmd_status(node: Node, run_id: str | None = None) -> dict[str, Any]:
         "restore_active": armed is not None and unit_active(node, f"{timer_unit(armed)}.service"),
         "restore_service_enabled": node.run((SYSTEMCTL, "is-enabled", "--quiet", RESTORE_SERVICE)).rc == 0,
         "interfaces_new": node.path(INTERFACES_NEW).exists(),
-        # The armed run's rollback fired and is still retrying.
+        # The armed run's rollback fired and hasn't finished. Whether anything retries it is the two flags above.
         "restore_failed": failure_record(node, armed) if armed is not None and RUN_ID.fullmatch(armed) else None,
     }
     if run_id is not None:
@@ -761,7 +889,7 @@ def cmd_read(node: Node) -> dict[str, Any]:
     """The managed files and the live state, raw. Read-only: it never reloads or writes anything."""
     files = {name: read_file(node, name) for name in MANAGED_FILES}
     commands = dict(LIVE_COMMANDS)
-    sysctl_file = files["/etc/sysctl.d/90-sdn.conf"]
+    sysctl_file = files[SYSCTL_FILE]
     if "content" in sysctl_file and (keys := sysctl_keys(sysctl_file["content"])):
         # The running values of the keys the file sets; -e skips keys this kernel doesn't have.
         commands["sysctl"] = (SYSCTL, "-e", "--", *keys)

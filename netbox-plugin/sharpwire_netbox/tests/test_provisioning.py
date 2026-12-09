@@ -35,9 +35,12 @@ class ProvisioningTest(TestCase):
         self.assert_provisioned()
 
     def test_provisioning_is_idempotent(self) -> None:
-        counts = (CustomField.objects.count(), Role.objects.count(), Tag.objects.count())
-        provisioning.provision()
-        self.assertEqual((CustomField.objects.count(), Role.objects.count(), Tag.objects.count()), counts)
+        models = (CustomField, Role, DeviceRole, Platform, Tag)
+        counts = [model.objects.count() for model in models]
+        # Everything is there already: a second run adds nothing and has nothing to complain about.
+        with self.assertNoLogs("sharpwire_netbox.provisioning", "WARNING"):
+            provisioning.provision()
+        self.assertEqual([model.objects.count() for model in models], counts)
 
     def test_recreates_what_was_deleted(self) -> None:
         CustomField.objects.get(name="router_id").delete()

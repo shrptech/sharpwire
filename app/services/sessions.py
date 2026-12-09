@@ -3,7 +3,10 @@
 import hashlib
 import hmac
 import secrets
+import time
+from collections import deque
 from datetime import UTC, datetime, timedelta
+from ipaddress import ip_address, ip_network
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,13 +17,42 @@ from app.models.session import LoginState, UserSession
 LOGIN_STATE_TTL = timedelta(minutes=10)
 # Logins in flight at once. /login is open to anyone, so its rows are capped (and cleaned up every worker tick).
 MAX_LOGINS_IN_FLIGHT = 1000
+# Logins one client may start within LOGIN_STATE_TTL, far below the cap above: one address can't use it up and lock
+# everyone else out. Counted in this process (there is one controller); a restart forgets the counts.
+MAX_LOGINS_PER_CLIENT = 20
+# Clients remembered at once. Past it the oldest is forgotten, so the table can't be grown without bound.
+_MAX_CLIENTS = 10_000
+# Client -> when it started its recent logins (monotonic seconds), oldest client first.
+_LOGIN_STARTS: dict[str, deque[float]] = {}
 
 
 class TooManyLogins(Exception):
     """More logins are in flight than any real team starts in ten minutes."""
 
 
-USER_AGENT_MAX_LENGTH = 512
+def _client_key(address: str | None) -> str:
+    """What the limit counts by: an IPv4 address, or an IPv6 /64 (one customer line has a whole one)."""
+    try:
+        ip = ip_address(address or "")
+    except ValueError:
+        return "unknown"
+    return str(ip) if ip.version == 4 else str(ip_network(f"{ip}/64", strict=False).network_address)
+
+
+def allow_login(address: str | None) -> bool:
+    """Count a login this client starts. False once it has started MAX_LOGINS_PER_CLIENT within LOGIN_STATE_TTL."""
+    now, key = time.monotonic(), _client_key(address)
+    starts = _LOGIN_STARTS.pop(key, deque())
+    while starts and starts[0] <= now - LOGIN_STATE_TTL.total_seconds():
+        starts.popleft()
+    allowed = len(starts) < MAX_LOGINS_PER_CLIENT
+    if allowed:
+        starts.append(now)
+    if starts:
+        _LOGIN_STARTS[key] = starts
+    while len(_LOGIN_STARTS) > _MAX_CLIENTS:
+        del _LOGIN_STARTS[next(iter(_LOGIN_STARTS))]
+    return allowed
 
 
 def _hash(token: str) -> str:
@@ -37,7 +69,9 @@ def safe_next(path: str | None) -> str:
 async def start_login(session: AsyncSession, code_verifier: str, nonce: str, next_path: str | None) -> tuple[str, str]:
     """Record a login in flight. Returns its state, for the authorization URL, and a value for the browser's login
     cookie: the callback is accepted only from the browser that started the login."""
-    live = await session.scalar(select(func.count()).select_from(LoginState))
+    # Only those still usable: a stale row waiting for the worker's clean-up holds no place.
+    fresh = LoginState.created_at >= datetime.now(UTC) - LOGIN_STATE_TTL
+    live = await session.scalar(select(func.count()).select_from(LoginState).where(fresh))
     if (live or 0) >= MAX_LOGINS_IN_FLIGHT:
         raise TooManyLogins()
     state, browser = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -87,7 +121,7 @@ async def create(
         subject=subject,
         expires_at=datetime.now(UTC) + timedelta(hours=hours),
         ip_address=ip_address,
-        user_agent=(user_agent or "")[:USER_AGENT_MAX_LENGTH] or None,
+        user_agent=user_agent,
     )
     session.add(row)
     await session.flush()

@@ -10,6 +10,7 @@ class AuditLogResponse(BaseModel):
 
     id: uuid.UUID
     actor: str
+    actor_subject: str | None
     action: str
     resource_type: str
     resource_id: uuid.UUID

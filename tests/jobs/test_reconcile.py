@@ -3,22 +3,24 @@
 import asyncio
 import copy
 import json
+import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_settings
 from app.drivers.routeros.client import RouterOSError
 from app.drivers.routeros.diff import LiveState
 from app.drivers.routeros.render import render_core, render_leaf
-from app.jobs import reconcile, worker
+from app.jobs import queue, reconcile, worker
 from app.models.job import Job
 from app.models.plan import Plan
+from app.models.run import Run
 from app.models.target import Target
 from app.services import alerts
 from app.services.netbox import NetBoxError
@@ -207,10 +209,27 @@ async def test_the_scheduler_queues_one_reconcile_per_interval(
 ) -> None:
     settings = get_settings()
     await worker.tick(session_factory, settings)
+    # Claimed, so the queue's unique index (one queued reconcile) isn't what stops a second one.
+    async with session_factory.begin() as s:
+        assert await queue.claim(s, 60) is not None
     await worker.tick(session_factory, settings)
     async with session_factory() as s:
         jobs = (await s.scalars(select(Job))).all()
-    assert [j.kind for j in jobs] == ["reconcile"]
+    assert [(j.kind, j.status) for j in jobs] == [("reconcile", "running")]
+
+
+async def test_a_tick_waits_for_another_workers_tick(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    # Two ticks at once would both find a reconcile due. The second waits for the first, then sees its job.
+    settings = get_settings()
+    async with session_factory() as other, other.begin():
+        await other.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": worker.TICK_LOCK})
+        waiting = asyncio.create_task(worker.tick(session_factory, settings))
+        await asyncio.sleep(0.3)
+        assert not waiting.done()
+        await queue.enqueue(other, "reconcile")
+    await asyncio.wait_for(waiting, 10)
+    async with session_factory() as s:
+        assert [j.kind for j in await s.scalars(select(Job))] == ["reconcile"]
 
 
 async def test_the_worker_runs_a_job_and_records_how_it_went(session_factory: async_sessionmaker[AsyncSession]) -> None:
@@ -392,7 +411,7 @@ async def test_a_long_job_keeps_its_lease_and_a_stopped_worker_records_its_job(
         await task
     async with session_factory() as s:
         stopped = (await s.scalars(select(Job).where(Job.status == "failed"))).one()
-    assert stopped.error == "The worker stopped during the run. It runs again on schedule."
+    assert stopped.error == "The worker running this job stopped. It runs again on schedule."
 
 
 async def test_two_masters_raise_one_critical_alert_until_it_heals(
@@ -425,3 +444,91 @@ async def test_a_live_check_missing_a_target_waits(session_factory: async_sessio
     await reconcile.run(session_factory, sources(devices))
     async with session_factory() as s:
         assert await alerts.open_alerts(s, "fabric:") == []
+
+
+# --- What the full review found --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", ["applying", "kept"])
+async def test_a_read_taken_while_an_apply_ran_isnt_recorded(
+    session_factory: async_sessionmaker[AsyncSession], status: str
+) -> None:
+    devices = Devices()
+    devices.live["core-a"]["interface/vrrp"][0]["priority"] = "150"
+    await reconcile.run(session_factory, sources(devices))
+    devices.live["core-a"]["interface/vlan"][0]["mtu"] = "1400"  # half-applied, say
+    read = devices.read
+
+    async def read_while_an_apply_runs(target: Target, menus: Sequence[str]) -> LiveState:
+        live = await read(target, menus)
+        if target.name == "core-a":
+            # Another worker's apply starts (and, for kept, ends) after the look that found none.
+            async with session_factory.begin() as s:
+                plan = await s.scalar(select(Plan))
+                assert plan is not None
+                finished = None if status == "applying" else datetime.now(UTC)
+                s.add(Run(target_id=target.id, plan_id=plan.id, status=status, finished_at=finished))
+        return live
+
+    devices.read = read_while_an_apply_runs  # type: ignore[method-assign]
+    counts = await reconcile.run(session_factory, sources(devices))
+
+    _, plans, _ = await state(session_factory)
+    assert [p.status for p in plans] == ["open"] and counts["planned"] == 3
+
+
+async def test_a_check_that_needs_an_unmanaged_core_doesnt_keep_its_alert(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    devices = Devices()
+    for r in devices.live["core-b"]["interface/vrrp"]:
+        r["master"] = "true"
+    await reconcile.run(session_factory, sources(devices))
+    assert "fabric:vrrp-master" in (await state(session_factory))[2]
+
+    # A core that can't be read this once: the check waits, and its alert stays.
+    devices.down.add("core-b")
+    await reconcile.run(session_factory, sources(devices))
+    assert "fabric:vrrp-master" in (await state(session_factory))[2]
+
+    # core-b stops being managed: no run reads it any more, so nothing could ever clear the alert.
+    snapshot = netbox.load("example_network")
+    for device in snapshot["device_list"]:
+        if device["name"] == "core-b":
+            device["custom_fields"] = {**(device.get("custom_fields") or {}), "sharpwire_managed": False}
+    await reconcile.run(session_factory, sources(devices, snapshot=snapshot))
+    assert "fabric:vrrp-master" not in (await state(session_factory))[2]
+
+
+async def test_a_worker_asked_to_stop_finishes_its_job_first(
+    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stopping = asyncio.Event()
+
+    async def run_and_be_asked_to_stop(*_args: Any) -> dict[str, int]:
+        stopping.set()  # SIGTERM arrives mid-job
+        await asyncio.sleep(0.1)
+        return {}
+
+    monkeypatch.setattr(reconcile, "run", run_and_be_asked_to_stop)
+    await asyncio.wait_for(worker.serve(session_factory, get_settings(), sources(Devices()), stopping), 10)
+    async with session_factory() as s:
+        assert [(j.status, j.error) for j in await s.scalars(select(Job))] == [("done", None)]
+
+
+async def test_one_failed_renewal_doesnt_end_the_renewals(
+    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    async def renew(*_args: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("the database went away for a moment")
+
+    monkeypatch.setattr(queue, "renew", renew)
+    keeper = asyncio.create_task(worker._keep_lease(session_factory, uuid.uuid4(), 0.03))
+    await asyncio.sleep(0.3)
+    assert not keeper.done() and calls > 1
+    keeper.cancel()

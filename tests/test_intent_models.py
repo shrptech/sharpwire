@@ -283,3 +283,197 @@ def test_a_core_address_on_a_public_vlan_without_a_subnet_is_rejected() -> None:
         fabric=_fabric(vlans=(*FABRIC.vlans, bare)),
         cores=_core_a(vlan_interfaces=ifaces),
     )
+
+
+# --- Rules added after the full review, and messages that had no test ----------------------------------------------
+
+
+def _both_bonds(name: str, **update: Any) -> tuple[Leaf, ...]:
+    return tuple(
+        leaf.model_copy(
+            update={"bonds": tuple(b.model_copy(update=update) if b.name == name else b for b in leaf.bonds)}
+        )
+        for leaf in LEAFS
+    )
+
+
+def _leaf_a(**update: Any) -> tuple[Leaf, ...]:
+    return (LEAFS[0].model_copy(update=update), LEAFS[1])
+
+
+def _more_ranges(prefix: str) -> Any:
+    return _fabric(public_ranges=(*FABRIC.public_ranges, IPv6Network(prefix)))
+
+
+def _public_subnets(*prefixes: IPv4Network | IPv6Network) -> tuple[Any, ...]:
+    return tuple(v.model_copy(update={"prefixes": prefixes}) if v.role == "public" else v for v in FABRIC.vlans)
+
+
+MGMT6 = IPv6Network("2001:db8:100::/64")
+LINK_A = IPv6Interface("2001:db8:10::/127")
+MGMT_GATEWAY = FABRIC.gateways[0]
+
+
+@pytest.mark.parametrize(
+    ("match", "overrides"),
+    [
+        # Public prefixes stay clear of the infra ones.
+        (
+            "Public range 2001:db8:100::/56 overlaps the mgmt subnet 2001:db8:100::/64",
+            {"fabric": _more_ranges("2001:db8:100::/56")},
+        ),
+        (
+            "Public subnet 2001:db8:100::/64 on VLAN 200 overlaps the mgmt subnet 2001:db8:100::/64",
+            {"fabric": _fabric(vlans=_public_subnets(MGMT6), public_ranges=(*FABRIC.public_ranges, MGMT6))},
+        ),
+        (
+            "Public range 2001:db8:10::/62 overlaps the core link subnet 2001:db8:10::/64",
+            {"fabric": _more_ranges("2001:db8:10::/62")},
+        ),
+        (
+            "Public range 2001:db8:10:1::/64 overlaps the cores' direct link 2001:db8:10:1::/127",
+            {"fabric": _more_ranges("2001:db8:10:1::/64")},
+        ),
+        (
+            "Public range 2001:db8:ff::/48 overlaps the loopback prefix 2001:db8:ff::/64",
+            {"fabric": _more_ranges("2001:db8:ff::/48")},
+        ),
+        # Gateways.
+        ("VLAN 200 has 2 FHRP groups with group ID 1", {"fabric": _fabric(gateways=_gateways(2, vrid=1))}),
+        ("has group ID 0. A VRID is 1-255", {"fabric": _fabric(gateways=_gateways(0, vrid=0))}),
+        ("has group ID 256. A VRID is 1-255", {"fabric": _fabric(gateways=_gateways(0, vrid=256))}),
+        ("must be on mgmt or a public VLAN, not VLAN 4000", {"fabric": _fabric(gateways=_gateways(0, vlan_id=4000))}),
+        ("must be on mgmt or a public VLAN, not VLAN 999", {"fabric": _fabric(gateways=_gateways(0, vlan_id=999))}),
+        (
+            "is assigned to core-a's vlan999, not its vlan10",
+            {
+                "fabric": _fabric(
+                    gateways=_gateways(
+                        0,
+                        members=(
+                            MGMT_GATEWAY.members[0].model_copy(update={"interface": "vlan999"}),
+                            MGMT_GATEWAY.members[1],
+                        ),
+                    )
+                )
+            },
+        ),
+        # Cores.
+        (
+            r"Address 2001:db8:10:: is used more than once \(core-a, core-b\)",
+            {
+                "cores": (
+                    CORES[0],
+                    CORES[1].model_copy(update={"vlan_interfaces": _vlan_iface(CORES[1], 4000, addresses=(LINK_A,))}),
+                )
+            },
+        ),
+        (
+            "Core core-a has 2 interfaces on VLAN 10. It needs exactly one",
+            {"cores": _core_a(vlan_interfaces=(*CORES[0].vlan_interfaces, VlanInterface(name="vlan10b", vlan_id=10)))},
+        ),
+        (
+            "Core core-a has no interface on the core link VLAN 4000",
+            {"cores": _core_a(vlan_interfaces=tuple(v for v in CORES[0].vlan_interfaces if v.vlan_id != 4000))},
+        ),
+        (
+            "Core core-a's vlan4000 needs an IPv6 address on the core link VLAN",
+            {"cores": _core_a(vlan_interfaces=_vlan_iface(CORES[0], 4000, addresses=()))},
+        ),
+        (
+            "Core core-a's direct link sfp-sfpplus4 needs an IPv6 address",
+            {"cores": _core_a(direct=CORES[0].direct.model_copy(update={"addresses": ()}))},
+        ),
+        (
+            "Core core-a's bonding1 has an mlag-id. Remove it",
+            {"cores": _core_a(lag=CORES[0].lag.model_copy(update={"mlag_id": 5}))},
+        ),
+        (
+            # Each port's own MTU fits its l2mtu, the bond's doesn't.
+            "Core core-a port sfp-sfpplus1 needs l2mtu of at least 9220",
+            {
+                "cores": _core_a(
+                    lag=CORES[0].lag.model_copy(
+                        update={
+                            "members": tuple(
+                                m.model_copy(update={"mtu": 1500, "l2mtu": 1504}) for m in CORES[0].lag.members
+                            )
+                        }
+                    )
+                )
+            },
+        ),
+        (
+            "core-a has 192.0.2.1/31 on VLAN 4000, which has no IPv4 prefix",
+            {
+                "cores": _core_a(
+                    vlan_interfaces=_vlan_iface(CORES[0], 4000, addresses=(LINK_A, IPv4Interface("192.0.2.1/31")))
+                )
+            },
+        ),
+        (
+            "core-a has the link-local 169.254.100.1/32 on VLAN 10, which has no IPv4 subnet",
+            {
+                "cores": _core_a(
+                    vlan_interfaces=_vlan_iface(CORES[0], 10, addresses=(IPv4Interface("169.254.100.1/32"),))
+                )
+            },
+        ),
+        # Leafs.
+        (
+            "Leaf leaf-a uses port sfp-sfpplus15 more than once",
+            {"leafs": _both_bonds("bonding101", members=LEAFS[0].peer_link.members[:1])},
+        ),
+        (
+            "Leaf leaf-a's peer-link must not be an MLAG bond",
+            {"leafs": _leaf_a(peer_link=LEAFS[0].peer_link.model_copy(update={"mlag_id": 1}))},
+        ),
+        ("Leaf leaf-a bond bonding101 has no mlag-id", {"leafs": _both_bonds("bonding101", mlag_id=None)}),
+        (
+            "Leaf leaf-a bond bonding101 points at unknown device pve9",
+            {"leafs": _both_bonds("bonding101", peer="pve9")},
+        ),
+        (
+            # Smaller than the peer-link's 9216, larger than a node bond's.
+            "Leaf leaf-a's vlan10 has MTU 9000, larger than its smallest bond's 1500",
+            {
+                "leafs": tuple(
+                    leaf.model_copy(update={"mgmt": leaf.mgmt.model_copy(update={"mtu": 9000})})
+                    for leaf in _both_bonds("bonding101", mtu=1500)
+                )
+            },
+        ),
+        (
+            "leaf-a has 192.0.2.1/24 on VLAN 10, which has no IPv4 prefix",
+            {
+                "leafs": _leaf_a(
+                    mgmt=LEAFS[0].mgmt.model_copy(
+                        update={"addresses": (*LEAFS[0].mgmt.addresses, IPv4Interface("192.0.2.1/24"))}
+                    )
+                )
+            },
+        ),
+    ],
+)
+def test_the_model_rejects(match: str, overrides: dict[str, object]) -> None:
+    _rejected(match, **overrides)
+
+
+def test_a_vrid_may_repeat_on_another_vlan() -> None:
+    # A second public VLAN whose IPv6 group has VLAN 200's VRID: a VRID only has to be unique within its VLAN.
+    second = FABRIC.vlans[1].model_copy(
+        update={"vlan_id": 201, "name": "lab-public-201", "prefixes": (IPv6Network("2001:db8:70:201::/64"),)}
+    )
+    gateway = FABRIC.gateways[2].model_copy(
+        update={
+            "name": "vlan201-lab-public-201-v6",
+            "vlan_id": 201,
+            "virtual": IPv6Interface("2001:db8:70:201::1/64"),
+            "members": tuple(m.model_copy(update={"interface": "vlan201"}) for m in FABRIC.gateways[2].members),
+        }
+    )
+    cores = tuple(
+        c.model_copy(update={"vlan_interfaces": (*c.vlan_interfaces, VlanInterface(name="vlan201", vlan_id=201))})
+        for c in CORES
+    )
+    _network(fabric=_fabric(vlans=(*FABRIC.vlans, second), gateways=(*FABRIC.gateways, gateway)), cores=cores)

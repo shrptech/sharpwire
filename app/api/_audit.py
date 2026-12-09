@@ -8,6 +8,9 @@ from app.api._deps import Person
 from app.config import get_settings
 from app.services.audit import Client
 
+# Long enough for any real browser or CLI string; the header is client-supplied and otherwise unbounded.
+USER_AGENT_MAX_LENGTH = 512
+
 
 def client_ip(request: Request) -> str | None:
     """The caller's address. X-Real-IP is believed only from a trusted proxy (TRUSTED_PROXIES), and only when it's an
@@ -27,11 +30,16 @@ def client_ip(request: Request) -> str | None:
         return peer
 
 
+def user_agent(request: Request) -> str | None:
+    """The caller's User-Agent, cut to what the audit log and a session keep."""
+    return request.headers.get("user-agent", "")[:USER_AGENT_MAX_LENGTH] or None
+
+
 def client(request: Request, person: Person) -> Client:
     return Client(
         actor=person.name,
         subject=person.subject or None,
         ip_address=client_ip(request),
-        user_agent=request.headers.get("user-agent"),
+        user_agent=user_agent(request),
         session_id=person.session_id,
     )

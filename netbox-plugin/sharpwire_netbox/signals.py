@@ -27,8 +27,15 @@ def keep_subnets_in_zone_vrf(sender: type, instance: Prefix, raw: bool = False, 
 def replan_on_subnet_change(
     sender: type, instance: VNet | Prefix, action: str, reverse: bool, pk_set: set[int] | None, **kwargs: Any
 ) -> None:
-    """An active VNet whose subnets change no longer matches what sharpwire applied."""
-    if action not in ("post_add", "post_remove", "pre_clear"):
+    """An active VNet whose subnets change no longer matches what sharpwire applied.
+
+    Done before the change (the pre_ signals): NetBox writes the VNet's changelog entry from the instance in
+    post_add and post_remove, so by then it must already be planned, as its row is.
+    """
+    if action not in ("pre_add", "pre_remove", "pre_clear"):
+        return
+    if action != "pre_clear" and not pk_set:
+        # Only subnets it already has were added: nothing changes.
         return
     if not reverse:
         vnet_ids = {instance.pk}

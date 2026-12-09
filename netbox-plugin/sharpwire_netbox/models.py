@@ -1,7 +1,6 @@
-"""The two plugin models (docs/02-intent-model.md#netbox-mapping).
+"""The two plugin models, for the Proxmox SDN (docs/later-proxmox.md). sharpwire doesn't read them in v1.
 
-The checks here are only those NetBox can make on its own objects: shapes, uniqueness and VRF membership. The full
-cross-target validation (collisions with live state, the public ranges, MTU) is sharpwire's, at plan time.
+The checks here are only those NetBox can make on its own objects: shapes, uniqueness and VRF membership.
 """
 
 from collections.abc import Iterable
@@ -25,7 +24,7 @@ VNET_VNI_MAX = 9999
 
 
 class Zone(PrimaryModel):
-    """An EVPN zone: one VRF and one L3VNI. In v1 the only zone is `public`, and its PVE zone ID is its kind."""
+    """An EVPN zone: one VRF and one L3VNI. EVPN-era shape, reworked with the Proxmox targets; not read in v1."""
 
     kind = models.CharField(
         verbose_name=_("kind"),
@@ -89,7 +88,10 @@ class Zone(PrimaryModel):
 
 
 class VNet(PrimaryModel):
-    """An SDN VNet, named `vnet<VNI>`. Its VNI is also its VXLAN tag."""
+    """An SDN VNet, named `vnet<VNI>`, with its VNI as its VXLAN tag.
+
+    EVPN-era shape, reworked with the Proxmox targets; not read in v1.
+    """
 
     zone = models.ForeignKey(
         to=Zone,
@@ -171,7 +173,8 @@ class VNetSubnet(models.Model):
 
 
 def subnet_errors(zone: Zone, subnets: Iterable[Prefix], vnet: VNet | None = None) -> list[str]:
-    """Why these prefixes can't be the subnets of `vnet` in `zone`, if they can't.
+    """One message per prefix that is outside the zone's VRF, or already a subnet of another VNet than `vnet`.
+    Nothing else about a subnet is checked here.
 
     Used by the form and the API serializer: a model's clean() never sees the many-to-many values being saved.
     """

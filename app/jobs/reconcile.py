@@ -4,6 +4,10 @@ It never writes to a target. A non-empty plan is drift: it's stored, and raises 
 NetBox again. One target that can't be read doesn't stop the others; NetBox that can't be read stops the run. Once
 every target is read, the checks against live state run on all of them together, one alert per failing check
 (docs/03-pipeline-and-validation.md#against-live-state).
+
+A target that reads in sync has its unsettled apply runs settled (docs/05-apply-and-rollout.md#rollout), but only if
+no rollback entry is left armed on it: the scheduler is outside the diff, so a device can read in sync and still
+revert at T+N or at its next boot. The entries are read before the menus, so one that fires in between shows as drift.
 """
 
 import hashlib
@@ -16,11 +20,12 @@ from datetime import UTC, datetime
 from ipaddress import ip_address
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
-from app.drivers.routeros.apply import Device
+from app.database import release_lock
+from app.drivers.routeros.apply import Device, armed_rollbacks
 from app.drivers.routeros.client import RouterOSClient, RouterOSError, base_url, tls_context
 from app.drivers.routeros.diff import LiveState, LiveStateError
 from app.drivers.routeros.fabric import live_problems
@@ -61,10 +66,10 @@ def sources(settings: Settings) -> Sources:
     """The real NetBox and devices, from settings."""
 
     async def snapshot() -> dict[str, Any]:
-        return await fetch_intent_snapshot(settings.netbox_url, settings.netbox_token)
+        return await fetch_intent_snapshot(settings.netbox_url, settings.netbox_token.get_secret_value())
 
     async def change_id() -> int | None:
-        return await latest_change_id(settings.netbox_url, settings.netbox_token)
+        return await latest_change_id(settings.netbox_url, settings.netbox_token.get_secret_value())
 
     def connect(target: Target) -> RouterOSClient:
         try:
@@ -73,7 +78,7 @@ def sources(settings: Settings) -> Sources:
             logger.warning("RouterOS CA file %s unusable", settings.routeros_ca_file, exc_info=True)
             raise RouterOSError("The RouterOS CA file can't be read. Check ROUTEROS_CA_FILE.") from exc
         url = base_url(ip_address(target.address))
-        return RouterOSClient(url, settings.routeros_username, settings.routeros_password, verify)
+        return RouterOSClient(url, settings.routeros_username, settings.routeros_password.get_secret_value(), verify)
 
     async def read(target: Target, menus: Sequence[str]) -> LiveState:
         async with connect(target) as client:
@@ -111,14 +116,19 @@ def _topic(target: Target, what: str) -> str:
     return f"target:{target.name}:{what}"
 
 
-async def _drift(session: AsyncSession, target: Target, draft: PlanDraft, change_id: int | None) -> None:
+async def _drift(
+    session: AsyncSession, target: Target, draft: PlanDraft, change_id: int | None, *, nothing_armed: bool
+) -> None:
     plan = await plans.record(session, target, draft, change_id)
     if plan is None or plan.status == "rejected":
         # In sync, or drift a person rejected: nothing to raise.
         await alerts.withdraw(session, _topic(target, "drift"))
-        if plan is None and await runs.settle_in_sync(session, target.id):
+        if plan is None:
+            # Nothing is left to apply, so a refused apply is history.
+            await alerts.withdraw(session, _topic(target, "apply-refused"), exact=True)
+        if plan is None and nothing_armed and await runs.settle_in_sync(session, target.id):
             # A failed apply is settled once the target reads as NetBox says: the pair may be applied again.
-            await alerts.withdraw(session, _topic(target, "apply"))
+            await alerts.withdraw(session, _topic(target, "apply"), exact=True)
         return
     count = len(plan.ops)
     message = f"{target.name} differs from NetBox: {count} change{'s' if count != 1 else ''} in plan {plan.id}."
@@ -153,8 +163,25 @@ async def run(session_factory: async_sessionmaker[AsyncSession], source: Sources
         try:
             return await _run(session_factory, source)
         finally:
-            await lock.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": RUN_LOCK})
-            await lock.commit()
+            await release_lock(lock, "SELECT pg_advisory_unlock(:key)", {"key": RUN_LOCK})
+
+
+async def _armed(source: Sources, target: Target) -> list[str] | None:
+    """The rollback entries left armed on the target, or None with no way to look."""
+    if source.connect is None:
+        return None
+    async with source.connect(target) as device:
+        return await armed_rollbacks(device)
+
+
+async def _applied_since(session: AsyncSession, target: Target, since: datetime) -> bool:
+    """Whether the target may have changed under a read begun at `since`: a run is applying, or ended after it."""
+    found = await session.scalar(
+        select(Run.id)
+        .where(Run.target_id == target.id, or_(Run.status == "applying", Run.finished_at >= since))
+        .limit(1)
+    )
+    return found is not None
 
 
 async def _run(session_factory: async_sessionmaker[AsyncSession], source: Sources) -> dict[str, int]:
@@ -182,20 +209,22 @@ async def _run(session_factory: async_sessionmaker[AsyncSession], source: Source
     counts = {"planned": 0, "drifted": 0, "unreadable": 0}
     read: dict[str, LiveState] = {}
 
-    async with session_factory() as session:
-        applying = set(await session.scalars(select(Run.target_id).where(Run.status == "applying")))
-    for target in (t for t in present if t.managed):
+    managed = [t for t in present if t.managed]
+    for target in managed:
+        began = datetime.now(UTC)
         async with session_factory() as session:
-            # An apply may have started since the run began: look again, right before reading the target.
-            if await session.scalar(
+            # An apply may have started since the run began: look right before reading the target.
+            applying = await session.scalar(
                 select(Run.id).where(Run.target_id == target.id, Run.status == "applying").limit(1)
-            ):
-                applying.add(target.id)
-        if target.id in applying:
+            )
+            unsettled = await runs.any_unsettled(session, target.id)
+        if applying is not None:
             # Mid-apply, a target is neither as it was nor as planned: its plan is the apply's to settle.
             logger.info("Reconcile skips %s: an apply is in progress", target.name)
             continue
         try:
+            # Before the menus: an entry that fires after this look shows in them as drift.
+            armed = await _armed(source, target) if unsettled else []
             live = await source.read(target, MENUS[target.kind])
             read[target.name] = live
             draft = _plan(network, target, live)
@@ -214,7 +243,15 @@ async def _run(session_factory: async_sessionmaker[AsyncSession], source: Source
         async with session_factory.begin() as session:
             current = await session.get(Target, target.id, with_for_update=True)
             assert current is not None
-            await _drift(session, current, draft, change_id)
+            # The read may have been taken mid-apply: an apply stores its run under this row lock, so look again
+            # now that it's held. What was read is then neither as it was nor as planned, and is dropped.
+            if await _applied_since(session, target, began):
+                logger.info("Reconcile drops its read of %s: an apply ran meanwhile", target.name)
+                del read[target.name]
+                continue
+            if armed:
+                logger.warning("%s still has rollback entries armed (%s): not settling", target.name, ", ".join(armed))
+            await _drift(session, current, draft, change_id, nothing_armed=armed == [])
             current.last_reconciled_at = datetime.now(UTC)
             current.last_error = None
             await alerts.withdraw(session, _topic(current, "read"))
@@ -222,14 +259,16 @@ async def _run(session_factory: async_sessionmaker[AsyncSession], source: Source
         counts["planned"] += 1
         counts["drifted"] += 0 if draft.empty else 1
 
-    await _live_checks(session_factory, network, read)
+    await _live_checks(session_factory, network, read, waiting=any(t.name not in read for t in managed))
     return counts
 
 
 async def _live_checks(
-    session_factory: async_sessionmaker[AsyncSession], network: Network, read: dict[str, LiveState]
+    session_factory: async_sessionmaker[AsyncSession], network: Network, read: dict[str, LiveState], *, waiting: bool
 ) -> None:
-    """One alert per failing check against live state, withdrawn when it passes. A check missing a target waits."""
+    """One alert per failing check against live state, withdrawn when it passes. A check missing a target waits for
+    it while a managed target went unread this run (`waiting`). Otherwise what it misses isn't managed, and no run
+    will read it: its alert is withdrawn, or it would stay open, and block applies, for good."""
     try:
         results = live_problems(network, read)
     except Exception:
@@ -239,6 +278,8 @@ async def _live_checks(
         for check, problems in results.items():
             topic = f"fabric:{check}"
             if problems is None:
+                if not waiting:
+                    await alerts.withdraw(session, topic, exact=True)
                 continue
             if not problems:
                 await alerts.withdraw(session, topic)

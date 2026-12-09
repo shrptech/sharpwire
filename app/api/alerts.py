@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
 
 from app.api._audit import client
-from app.api._deps import PersonDep, Session, require_token
+from app.api._deps import Person, PersonDep, Session, require_token
 from app.errors import AppHTTPException
 from app.models.alert import Alert
 from app.schemas.alert import AlertPage, AlertResponse
@@ -34,15 +34,20 @@ async def list_alerts(
     return AlertPage(items=[AlertResponse.model_validate(a) for a in rows], total=int(total or 0))
 
 
-@router_changes.post("/{alert_id}/ack")
-async def acknowledge_alert(
-    session: Session, request: Request, person: PersonDep, alert_id: uuid.UUID
-) -> AlertResponse:
-    """Mark an alert as seen. It stays open until its condition clears."""
+async def acknowledge(session: Session, request: Request, person: Person, alert_id: uuid.UUID) -> Alert:
+    """Mark an alert as seen, and the audit entry with it, in one transaction. The UI's form uses it too."""
     alert = await session.get(Alert, alert_id, with_for_update=True)
     if alert is None:
         raise AppHTTPException(404, "There's no alert with that ID.", error_code="alert_not_found")
     await alerts.acknowledge(session, alert, person.name)
     await audit.record(session, client(request, person), "acknowledge", "alert", alert.id, {"message": alert.message})
     await session.commit()
-    return AlertResponse.model_validate(alert)
+    return alert
+
+
+@router_changes.post("/{alert_id}/ack")
+async def acknowledge_alert(
+    session: Session, request: Request, person: PersonDep, alert_id: uuid.UUID
+) -> AlertResponse:
+    """Mark an alert as seen. It stays open until its condition clears."""
+    return AlertResponse.model_validate(await acknowledge(session, request, person, alert_id))

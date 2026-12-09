@@ -29,7 +29,8 @@ async def sync(session: AsyncSession, network: Network) -> Sequence[Target]:
     targets, in the intent's order.
     """
     now = datetime.now(UTC)
-    existing = {t.name: t for t in await session.scalars(select(Target).with_for_update())}
+    # Locked in one order everywhere (by id), so two transactions locking several targets can't deadlock.
+    existing = {t.name: t for t in await session.scalars(select(Target).order_by(Target.id).with_for_update())}
     present: list[Target] = []
     for name, kind, address, managed in _mgmt(network):
         target = existing.pop(name, None)
@@ -68,6 +69,7 @@ async def overdue(session: AsyncSession, before: datetime) -> Sequence[Target]:
             Target.planned_since < before,
             func.coalesce(Target.last_reconciled_at, Target.planned_since) < before,
         )
+        .order_by(Target.id)
         .with_for_update()
     )
     return list(rows)
